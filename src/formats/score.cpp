@@ -136,26 +136,27 @@ void ScoreProfile::stageBestshot(int mission,int width,int height,uint32_t score
 }
 bool ScoreProfile::save(const std::filesystem::path &path) const
 {
-    // retail routine creates bestshot/ and flushes the pending photo before the
-    // container itself. A failed photo write does not abort the save.
-    if(!m_stagedBestshot.empty()&&m_stagedMission>=0) {
-        auto directory=path.parent_path()/L"bestshot";
-        std::error_code ec;
-        std::filesystem::create_directories(directory,ec);
-        if(!ec) {
-            std::ofstream photo(directory/std::filesystem::path(bestshotFileName(m_stagedMission)),
-                                std::ios::binary|std::ios::trunc);
-            if(photo)photo.write(reinterpret_cast<const char *>(m_stagedBestshot.data()),
-                                 std::streamsize(m_stagedBestshot.size()));
-        }
-    }
     const auto bytes=serialize();
-    // A written file must survive the same validation the loader applies.
     ScoreProfile check;
     if(!check.parse(bytes))return false;
+
+    if(!m_stagedBestshot.empty()&&m_stagedMission>=0) {
+        const auto directory=path.parent_path()/L"bestshot";
+        std::error_code ec;
+        std::filesystem::create_directories(directory,ec);
+        if(ec)return false;
+        std::ofstream photo(directory/std::filesystem::path(bestshotFileName(m_stagedMission)),
+                            std::ios::binary|std::ios::trunc);
+        if(!photo)return false;
+        photo.write(reinterpret_cast<const char *>(m_stagedBestshot.data()),
+                    std::streamsize(m_stagedBestshot.size()));
+        photo.close();
+        if(!photo)return false;
+    }
     std::ofstream file(path,std::ios::binary|std::ios::trunc);
     if(!file)return false;
     file.write(reinterpret_cast<const char *>(bytes.data()),std::streamsize(bytes.size()));
+    file.close();
     return bool(file);
 }
 void ScoreProfile::setSavedSelection(int group,int scene)

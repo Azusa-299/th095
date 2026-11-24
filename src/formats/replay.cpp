@@ -73,6 +73,18 @@ bool readHeader(const std::filesystem::path &path, ReplayHeader &header)
 }
 } // namespace
 
+std::size_t Replay::tickCount() const
+{
+    return input.size() / 6;
+}
+
+std::optional<ReplayTick> Replay::tickAt(std::size_t index) const
+{
+    if (index >= tickCount()) return std::nullopt;
+    const auto *words = input.data() + index * 6;
+    return ReplayTick{u16(words), u16(words + 2), u16(words + 4)};
+}
+
 bool readReplay(const std::filesystem::path &path, Replay &out)
 {
     std::vector<uint8_t> data;

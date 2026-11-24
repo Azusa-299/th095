@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,10 +30,19 @@ struct ReplayHeader {
     uint32_t trailerLength = 0;// body +244
 };
 
+struct ReplayTick {
+    uint16_t held;
+    uint16_t pressed;
+    uint16_t released;
+};
+
 struct Replay {
     ReplayHeader header;
     std::vector<uint8_t> input;   // three little-endian u16 per tick
     std::vector<uint8_t> trailer; // one signed byte per 30 ticks
+
+    std::size_t tickCount() const;
+    std::optional<ReplayTick> tickAt(std::size_t index) const;
 };
 
 struct ReplaySlot {

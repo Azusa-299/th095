@@ -197,7 +197,7 @@ IDirect3DTexture9 *AnmTexture::pageTexture(std::size_t page) const {
 
 bool AnmAnimation::start(const AnmTexture &file,int id,float x,float y,uint32_t seed)
 {
-    *this=AnmAnimation{};m_file=&file;m_script=file.script(id);m_scriptId=id;m_offsetX=x;m_offsetY=y;m_rng=seed?seed:1;
+    *this=AnmAnimation{};m_file=&file;m_script=file.script(id);m_scriptId=id;m_offsetX=x;m_offsetY=y;m_rng=seed;
     m_alive=m_script&&!m_script->empty();if(m_alive)update();return m_alive;
 }
 uint32_t AnmAnimation::random()
@@ -275,6 +275,8 @@ void AnmAnimation::advance(float speed, bool scriptTime)
 }
 void AnmAnimation::update(float speed)
 {
+    constexpr uint32_t fixedTickFlag=0x20000000u;
+    if(m_flags&fixedTickFlag)speed=1.0f;
     if(!m_alive||!m_script)return;
     speed=num::max(0.0f,speed);
     bool advanced=false;
@@ -366,7 +368,7 @@ void AnmAnimation::update(float speed)
         case 64:break;
         case 65:m_anchorX=i.integer(0)&3;m_anchorY=(i.integer(0)>>16)&3;break;
         case 66:m_additive=i.integer(0)==1;break;
-        case 67:break;
+        case 67:m_flags=(m_flags&~0x03C00000u)|((uint32_t(i.integer(0))&0xFu)<<22);break;
         case 68:m_layer=i.integer(0);break;
         case 69:
             // 0x45 clears the visible flag and leaves the script available
@@ -393,7 +395,10 @@ void AnmAnimation::update(float speed)
             m_cursor=m_returnCursor;m_time=m_returnTime;m_stopped=m_returnStopped;m_hasReturn=false;
             continue;
         case 83:m_x=num::add(m_x,m_offsetX);m_y=num::add(m_y,m_offsetY);m_offsetX=m_offsetY=0;break;
-        case 82:case 85:case 86:case 87:break;
+        case 86:
+            m_flags=(m_flags&~fixedTickFlag)|((intValue(i,0)&1)?fixedTickFlag:0u);
+            break;
+        case 82:case 85:case 87:break;
         default:
             // Retail treats an unknown operation as a no-op. Record it and
             // keep the instruction stream moving so the animation survives.
@@ -414,7 +419,18 @@ void AnmAnimation::drawOpaque(IDirect3DDevice9 *device,DWORD modulation) const
 {
     drawInternal(device,modulation,true);
 }
-void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool opaqueTexture) const
+void AnmAnimation::drawPixelAligned(IDirect3DDevice9 *device) const
+{
+    drawInternal(device,0x80808080,false,RasterAlignment::PixelAligned);
+}
+void AnmAnimation::drawLegacyRaster(IDirect3DDevice9 *device) const
+{
+    const unsigned mode=(m_flags>>22)&0xFu;
+    const auto alignment=mode==0?RasterAlignment::RoundedEdges:
+        (mode<=3?RasterAlignment::Legacy:RasterAlignment::Default);
+    drawInternal(device,0x80808080,false,alignment);
+}
+void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool opaqueTexture,RasterAlignment alignment) const
 {
     if(!m_enabled||!m_alive||!m_visible||!m_file||m_alpha<=0)return;
     const auto *s=m_file->sprite(m_sprite);if(!s)return;
@@ -453,6 +469,17 @@ void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool o
     }
     if(m_anchorX==0)x-=s->w*m_scaleX*0.5f;else if(m_anchorX==2)x-=s->w*m_scaleX;
     if(m_anchorY==0)y-=s->h*m_scaleY*0.5f;else if(m_anchorY==2)y-=s->h*m_scaleY;
-    m_file->draw(device,m_sprite,x,y,tint,m_scaleX,m_scaleY,m_scrollU,m_scrollV,m_additive,m_rotation,opaqueTexture);
+    if(alignment==RasterAlignment::PixelAligned&&m_rotation==0){x=std::floor(x);y=std::floor(y);}
+    else if(alignment==RasterAlignment::Legacy){x+=0.5f;y+=0.5f;}
+    else if(alignment==RasterAlignment::RoundedEdges&&s->w>0&&s->h>0){
+        if(m_anchorX==0)x=std::floor(x);
+        if(m_anchorY==0)y=std::floor(y);
+        const float right=std::nearbyint(x+s->w*m_scaleX),bottom=std::nearbyint(y+s->h*m_scaleY);
+        x=std::nearbyint(x);y=std::nearbyint(y);
+        m_file->draw(device,m_sprite,x,y,tint,(right-x)/s->w,(bottom-y)/s->h,m_scrollU,m_scrollV,m_additive,0,opaqueTexture);
+        return;
+    }
+    const float rotation=alignment==RasterAlignment::Legacy&&((m_flags>>22)&0xFu)==2?0:m_rotation;
+    m_file->draw(device,m_sprite,x,y,tint,m_scaleX,m_scaleY,m_scrollU,m_scrollV,m_additive,rotation,opaqueTexture);
 }
 } // namespace th95::format

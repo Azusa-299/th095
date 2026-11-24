@@ -95,18 +95,25 @@ public:
     // Same as draw() but ignores the page alpha channel; the retail declaration
     // backdrops (enm scripts 0/1) blend on the sprite alpha alone.
     void drawOpaque(IDirect3DDevice9 *device, DWORD modulation = 0x80808080) const;
+    void drawPixelAligned(IDirect3DDevice9 *device) const;
+    void drawLegacyRaster(IDirect3DDevice9 *device) const;
     bool alive() const { return m_alive; }
     int layer() const { return m_layer; }
     int spriteId() const { return m_sprite; }
     int scriptId() const { return m_scriptId; }
+    uint16_t randomState() const { return uint16_t(m_rng); }
+    int firstInteger() const { return m_intVariables[0]; }
     float x() const { return m_x + m_offsetX; }
     float y() const { return m_y + m_offsetY; }
     float alpha() const { return m_alpha; }
     float rotation() const { return m_rotation; }
+    float scrollU() const { return m_scrollU; }
+    float scrollV() const { return m_scrollV; }
     void setSprite(int sprite) {m_sprite=sprite;}
     void setOffset(float x,float y) {m_offsetX=x;m_offsetY=y;}
     void setScale(float x,float y) {m_scaleX=x;m_scaleY=y;}
     void setAlpha(float alpha) {m_alpha=alpha;}
+    void animateAlpha(float alpha,int ticks) {tween(2,{{alpha,0,0}},ticks,0);}
     void setRotation(float angle) {m_rotation=angle;}
     void setEnabled(bool enabled) {m_enabled=enabled;}
     void setInteger(int id,int value) {if(auto *v=intVariable(id))*v=value;}
@@ -122,7 +129,9 @@ public:
         m_rgb={{float((color>>16)&255),float((color>>8)&255),float(color&255)}};
     }
 private:
-    void drawInternal(IDirect3DDevice9 *device, DWORD modulation, bool opaqueTexture) const;
+    enum class RasterAlignment { Default, PixelAligned, RoundedEdges, Legacy };
+    void drawInternal(IDirect3DDevice9 *device, DWORD modulation, bool opaqueTexture,
+                      RasterAlignment alignment = RasterAlignment::Default) const;
     struct Tween {
         std::array<float, 3> from{}, to{};
         float duration = 0, elapsed = 0;
