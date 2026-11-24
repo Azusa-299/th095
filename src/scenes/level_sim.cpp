@@ -45,6 +45,7 @@ bool LevelSimulation::load(const std::vector<uint8_t> &ecl, const std::vector<ui
     m_slowDiagonal = numeric::mul(m_slow, diagonal);
     m_hit = numeric::div(number(4), 2);
     m_graze = numeric::div(number(8), 2);
+    m_itemReach = numeric::div(number(16), 2);
     restart();
     return true;
 }
@@ -52,13 +53,16 @@ bool LevelSimulation::load(const std::vector<uint8_t> &ecl, const std::vector<ui
 void LevelSimulation::restart()
 {
     m_enemies.clear();
-    m_bullets.clear();
+    m_chargeItems = {};
+    clearBullets();
+    m_nextBulletSlot = 0;
     m_sounds.clear();
     m_effects.clear();
     m_diagnostics.clear();
     m_diagnosticCounts.clear();
     failureAge = 0;
-    successAge = -20;
+    successAge = -34;
+    m_successResultReady = false;
     focused = false;
     m_timeline = 0;
     m_clock = 0;
@@ -74,16 +78,18 @@ void LevelSimulation::restart()
     cameraState = 0;
     frames = 0;
     playerAnimation = 0;
+    playerAimSprite = 24;
     photos = attempts = 0;
     score = highScore = lastPhotoScore = 0;
     photoTargets = photoBullets = photoResultTicks = 0;
     photoSuccess = photoSelf = false;
     photoDistanceMultiplier = 1.2f;
-    requiredPhotos = missionShots(m_mission);
-    remaining = 0;
-    flash = 0;
+    requiredPhotos = 0;
+    remaining = displayedRemaining = 0;
+    m_flashTicks = 0;
     cleared = dead = paused = fault = false;
     collisionEvent = 0;
+    m_collisionSource = {};
     shutterEvent = 0;
     collisionX = collisionY = 0;
     emitted = executed = 0;
@@ -92,17 +98,17 @@ void LevelSimulation::restart()
     m_globalIntegers = {};
     timeScale = 1;
     m_cameraClock = m_chargeClock = 0;
+    m_cameraAge = 0;
+    m_previousCameraAge = 0;
     m_shutterHold = 0;
     m_erasing = false;
     m_eraseTicks = 0;
-    m_burstDraws = 0;
+    m_pendingShutterBursts.clear();
     m_chargeHeld = m_shiftReleased = m_previousHorizontal = 0;
     m_cameraDistance = 56;
-    // 0x4307D0 initialises the camera angle to -pi/2 (0xBFC90FDB) and the level
-    // start leaves the aim and the previous player sample on the intro end point.
     m_cameraAngle = numeric::neg(float(numeric::kPi) / 2.0f);
     m_previousPlayerX = 0;
-    m_previousPlayerY = 400;
+    m_previousPlayerY = 0;
     m_charging = m_shootWasHeld = m_targetInFrame = false;
     spellName.clear();
     spellEvent = 0;
@@ -182,6 +188,34 @@ void LevelSimulation::spawn(int script, float x, float y, const Thread *parent)
         enemy.main.scratch = parent->scratch;
     }
     m_enemies.push_back(enemy);
+    auto &spawned = m_enemies.back();
+    run(spawned, spawned.main);
+    for (auto &thread : spawned.async)
+        if (spawned.alive) run(spawned, thread);
+    if (spawned.alive && spawned.moveMode == 1) advanceEnemyPolarVelocity(spawned);
+}
+
+int LevelSimulation::allocateBulletSlot()
+{
+    if (m_occupiedBulletSlots.all()) return -1;
+    int slot = m_nextBulletSlot;
+    while (m_occupiedBulletSlots.test(slot)) slot = (slot + 1) % kBulletSlots;
+    m_occupiedBulletSlots.set(slot);
+    m_nextBulletSlot = (slot + 1) % kBulletSlots;
+    return slot;
+}
+
+void LevelSimulation::deactivateBullet(Bullet &bullet)
+{
+    if (!bullet.alive) return;
+    bullet.alive = false;
+    m_occupiedBulletSlots.reset(bullet.slot);
+}
+
+void LevelSimulation::clearBullets()
+{
+    m_bullets.clear();
+    m_occupiedBulletSlots.reset();
 }
 
 void LevelSimulation::advanceActors()

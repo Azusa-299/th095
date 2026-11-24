@@ -3,6 +3,8 @@
 #include "../numeric/numeric.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace th95::scene {
 namespace num = th95::numeric;
@@ -28,12 +30,11 @@ void LevelSimulation::photograph()
         // Retail 0x4339F0 walks the eight boss slots (ECL 109), rejecting an
         // enemy whose +11252 bit 0x10 is set, whose +11252 bit 0x20 is set, or
         // that still owns a declaration circle (+11256 bit 0x40).
-        if (!enemy.alive || !enemy.boss || enemy.hidden || enemy.spawnCircle)
+        if (!enemy.alive || !enemy.boss || enemy.hidden || enemy.spawnCircle ||
+            std::fabs(enemy.x) > 192.0f || enemy.y < 0.0f || enemy.y > 448.0f)
             continue;
-        if (num::add(std::fabs(num::sub(enemy.x, cameraX)),
-                     num::mul(enemy.hitWidth, .5f)) > halfWidth ||
-            num::add(std::fabs(num::sub(enemy.y, cameraY)),
-                     num::mul(enemy.hitHeight, .5f)) > halfHeight)
+        if (num::add(std::fabs(num::sub(enemy.x, cameraX)), 4.0f) > halfWidth ||
+            num::add(std::fabs(num::sub(enemy.y, cameraY)), 4.0f) > halfHeight)
             continue;
         ++photoTargets;
         photographed.push_back(enemy.id);
@@ -68,7 +69,7 @@ void LevelSimulation::photograph()
     else
         photoDistanceMultiplier = 2.0f;
 
-    // 0x433140 walks the captured list and scores each bullet from the height of
+    // 0x433140 walks the captured list and scores each bullet from the width of
     // its current bullet.anm sprite (object +584 -> +52): above 8 it pays 20,
     // above 16 it pays 40 and above 32 up to 64 it pays 150. The base is then
     // scaled by the speed at object +756: 2..6 grows it by (speed-1x), 6 and up
@@ -79,18 +80,12 @@ void LevelSimulation::photograph()
     int64_t total = 0;
     for (size_t index : erased) {
         const Bullet &bullet = m_bullets[index];
-        const int script = bulletScript(bullet.type, bullet.color);
-        float height = 16.0f;
-        const auto tier = m_bulletTierHeights.find(script);
-        if (tier != m_bulletTierHeights.end())
-            height = bullet.appearance > 0 ? tier->second.appearing : tier->second.normal;
-        else if (bullet.appearance > 0)
-            height = 30.0f;
+        const float width = bulletSpriteWidth(bullet);
         int points = carried;
-        if (height > 8.0f) {
-            if (height > 16.0f) {
-                if (height > 32.0f) {
-                    if (height <= 64.0f) points = 150;
+        if (width > 8.0f) {
+            if (width > 16.0f) {
+                if (width > 32.0f) {
+                    if (width <= 64.0f) points = 150;
                 } else {
                     points = 40;
                 }
@@ -100,7 +95,6 @@ void LevelSimulation::photograph()
         } else {
             points = 10;
         }
-        carried = points;
         if (bullet.speed < 6.0f) {
             if (bullet.speed >= 2.0f)
                 points += int(double(points) * double(bullet.speed - 2.0f) * 4.0 / 4.0);
@@ -108,6 +102,7 @@ void LevelSimulation::photograph()
             points *= 4;
         }
         points -= points % 10;
+        carried = points;
         total += points;
     }
     // 0x433140 passes the target count and captured-bullet count separately, but
@@ -166,22 +161,17 @@ void LevelSimulation::photograph()
     if (photoSuccess) {
         ++photos;
         lastPhotoScore = awarded;
-        score = std::max(0, numeric::wrapAdd(score, awarded));
     } else {
         // Retail stores a rejected shutter in slot 10 with a zeroed record.
         lastPhotoScore = 0;
     }
-    highScore = std::max(highScore, score);
 
     for (auto &enemy : m_enemies) {
         if (std::find(photographed.begin(), photographed.end(), enemy.id) == photographed.end())
             continue;
         for (int slot = 0; slot < 10; ++slot) {
             if (enemy.photoThreshold[slot] < 0 || enemy.photoThreshold[slot] > photos) continue;
-            enemy.main = Thread{};
-            for (auto &thread : enemy.async) thread = Thread{};
-            enemy.extensions = {};
-            enemy.main.script = enemy.photoScripts[slot];
+            enemy.pendingPhotoScript = enemy.photoScripts[slot];
             enemy.photoThreshold[slot] = -1;
         }
     }
@@ -199,7 +189,7 @@ void LevelSimulation::photograph()
     m_eraseHalfHeight = halfHeight;
 
     charge = 0;
-    flash = 7;
+    m_flashTicks = 0;
     timeScale = 1;
     // The retail player speed scale is zero for the shutter result sequence;
     // the player stays put until the photo event sequence reaches frame 35.
@@ -214,7 +204,8 @@ void LevelSimulation::photograph()
     sound(41);
     if (photos >= requiredPhotos) {
         cleared = true;
-        successAge = -20;
+        cameraState = 4;
+        successAge = -34;
     }
 }
 
@@ -225,30 +216,80 @@ void LevelSimulation::runShutterErase()
     // Each bullet spawns explosion particle 294 and one tinted bullet.anm 288
     // spark; 0x41D460 seeds that spark with vx = signed unit and vy = unit*2+2,
     // so each erased bullet advances the global stream by two draws.
-    // The tint comes from the small-size table 0x4A41E0 indexed by the bullet
-    // colour word; colours 16..23 read into the medium table at 0x4A4220.
-    static const unsigned bulletTints[24] = {
+    static constexpr unsigned bulletTints[] = {
         0xFF808080u, 0xFFFF1010u, 0xFFFF1010u, 0xFF801080u, 0xFF801080u,
         0xFF1010FFu, 0xFF1010FFu, 0xFF108080u, 0xFF108080u, 0xFF10FF10u,
         0xFF10FF10u, 0xFF10FF10u, 0xFF808010u, 0xFF808010u, 0xFF808010u,
         0xFF808080u,
         0xFF808080u, 0xFFFF1010u, 0xFF801080u, 0xFF1010FFu, 0xFF108080u,
-        0xFF10FF10u, 0xFF808010u, 0xFF808080u};
+        0xFF10FF10u, 0xFF808010u, 0xFF808080u,
+        0xFFFF1010u, 0xFF1010FFu, 0xFF10FF10u, 0xFF808010u};
+    std::vector<Bullet *> erased;
     for (auto &bullet : m_bullets) {
         if (!bullet.alive) continue;
         if (num::sub(std::fabs(num::sub(bullet.x, m_eraseX)), bullet.radius) > m_eraseHalfWidth ||
             num::sub(std::fabs(num::sub(bullet.y, m_eraseY)), bullet.radius) > m_eraseHalfHeight)
             continue;
-        const unsigned tint = bulletTints[std::clamp(bullet.color, 0, 23)];
-        m_effects.push_back({294, bullet.x, bullet.y, 0, tint});
-        m_effects.push_back({288, bullet.x, bullet.y, 0, tint});
-        auto &spark = m_effects.back();
-        spark.vx = nextSignedUnit();
-        spark.vy = nextUnit() * 2.0f + 2.0f;
-        // The 294 explosion script's t=2 opcode batch consumes seven global
-        // words on the following tick.
-        m_burstDraws += 7;
-        bullet.alive = false;
+        erased.push_back(&bullet);
+    }
+    std::sort(erased.begin(), erased.end(), [](const Bullet *left, const Bullet *right) {
+        return left->slot < right->slot;
+    });
+    for (auto *entry : erased) {
+        auto &bullet = *entry;
+        const auto *sprite = m_bulletAnimations ? m_bulletAnimations->sprite(bullet.animation.spriteId()) : nullptr;
+        const int paletteOffset = sprite && sprite->w > 32 ? 24 : sprite && sprite->w > 16 ? 16 : 0;
+        const int tintIndex = paletteOffset + std::clamp(bullet.color, 0, 23);
+        constexpr unsigned overflowTint = 0x004115A0u;
+        const unsigned tint = tintIndex < int(std::size(bulletTints)) ? bulletTints[tintIndex] : overflowTint;
+        EffectEvent burst{294, bullet.x, bullet.y, 0, tint};
+        burst.shutterBurst = true;
+        m_pendingShutterBursts.push_back(burst);
+        const auto item = std::find_if(m_chargeItems.begin(), m_chargeItems.end(),
+                                       [](const auto &slot) { return slot.id == 0; });
+        if (item != m_chargeItems.end()) {
+            const float velocityX = num::mulAdd(unit(), 2.0f, -1.0f);
+            const float velocityY = num::mulAdd(unit(), 2.0f, 2.0f);
+            *item = {m_nextId++, tint, bullet.x, bullet.y, velocityX, velocityY};
+        }
+        deactivateBullet(bullet);
+    }
+}
+
+void LevelSimulation::advanceChargeItems()
+{
+    if (shutterFrozen() && m_cameraClock <= 2) return;
+    for (auto &item : m_chargeItems) {
+        if (!item.id) continue;
+        const int age = int(item.age);
+        if (age >= 4) {
+            if (age < 20) {
+                const float factor = float(20 - age);
+                item.x = num::add(item.x, num::div(num::mul(factor, item.vx), 20.0f));
+                item.y = num::add(item.y, num::div(num::mul(factor, item.vy), 20.0f));
+            } else {
+                const float dx = num::sub(playerX, item.x);
+                const float dy = num::sub(playerY, item.y);
+                const float length = num::hypot(dx, dy);
+                if (length > 0.0f) {
+                    item.x = num::add(item.x, num::mul(num::div(dx, length), item.speed));
+                    item.y = num::add(item.y, num::mul(num::div(dy, length), item.speed));
+                }
+                if (item.speed < 8.0f) item.speed = num::add(item.speed, 0.1f);
+            }
+            if (item.x >= num::sub(playerX, m_itemReach) &&
+                item.x <= num::add(playerX, m_itemReach) &&
+                item.y >= num::sub(playerY, m_itemReach) &&
+                item.y <= num::add(playerY, m_itemReach)) {
+                item.id = 0;
+                const float refill = photoSuccess
+                    ? num::mulAdd(float(photos), .0002f, .0016f) : .004f;
+                charge = num::min(1.0f, num::add(charge, refill));
+                sound(20, item.x);
+                continue;
+            }
+        }
+        item.age = num::add(item.age, timeScale);
     }
 }
 

@@ -1,15 +1,17 @@
 #pragma once
 #include <array>
+#include <bitset>
 #include <deque>
 #include <map>
 #include <string>
 #include <vector>
+#include "../formats/anm.hpp"
 #include "../formats/ecl.hpp"
 #include "../platform/input.hpp"
 #include "../vm_diagnostics.hpp"
 
 namespace th95::scene {
-// TH095 enemy VM subset used by all six Level 1 scenes. Addresses in
+// TH095 enemy VM subset shared by every photo mission. Addresses in
 // docs/lv1.md refer to the JP 1.02a executable; no executable is loaded.
 class LevelSimulation {
 public:
@@ -47,6 +49,7 @@ public:
         // constructor leaves it positive and no shipped script lowers it.
         int spawnGate=1;
         std::array<int,10> photoThreshold{{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}},photoScripts{};
+        int pendingPhotoScript=-1;
         float cooldown=0,warning=0,warningDuration=0;
         // 0x40 flag of enemy+11256 plus the +11264/+11268 timer armed by
         // ECL opcode 143; retail address counts it down each tick.
@@ -57,11 +60,14 @@ public:
     };
     struct Bullet {
         unsigned id=0;
+        int slot=0;
         bool alive=true;float x=0,y=0,angle=0,speed=0,radius=4,age=0,vx=0,vy=0;
         int type=0,color=0,flags=0,extension=0;float extensionTime=0;
-        int spriteRevision=0,sound=24;
-        float appearance=0,grace=0;
-        struct Active {Extension effect;float time=0,angle=0,speed=0;int repeats=0;};
+        int sound=24;
+        bool appearing=false;
+        float grace=0;
+        format::AnmAnimation animation;
+        struct Active {Extension effect;float time=0,angle=0,speed=0;int repeats=0;bool finished=false;};
         std::vector<Active> active;
         std::array<Extension,18> extensions{};
     };
@@ -71,14 +77,8 @@ public:
     // A replay restores the recorded RNG seed before its first input tick.
     uint16_t seed() const{return uint16_t(m_seed);}
     void setSeed(uint16_t seed){m_seed=seed;}
-    // 0x433140 scores each captured bullet from the height of its current
-    // bullet.anm sprite: >8 gives 20, >16 gives 40 and >32 gives 150. The
-    // sprite depends on the animation phase, so the scene bakes both phase
-    // heights per script from the loaded bullet.anm.
-    struct BulletTierHeights { float normal=16, appearing=30; };
-    void setBulletTierHeights(std::map<int,BulletTierHeights> table){
-        m_bulletTierHeights=std::move(table);
-    }
+    void setBulletAnimations(const format::AnmTexture &animations){m_bulletAnimations=&animations;}
+    void setEnemyEffectAnimations(const format::AnmTexture &animations){m_enemyEffectAnimations=&animations;}
     // Retail keeps one global 16-bit stream (word_4BE208) shared by the ECL VM
     // and the ANM VM. Effect creation draws from it too (0x41D460 uses
     // 0x41B4D0/0x41B4A0), so replay determinism requires the same draws.
@@ -86,15 +86,25 @@ public:
     float nextSignedUnit(){return unit()*2.0f-1.0f;}
     const std::deque<Enemy>& enemies() const{return m_enemies;}
     const std::vector<Bullet>& bullets() const{return m_bullets;}
+    struct ChargeItem {
+        unsigned id=0,color=0;
+        float x=0,y=0,vx=0,vy=0,age=0,speed=0;
+    };
+    const auto& chargeItems() const{return m_chargeItems;}
     float playerX=0,playerY=480,cameraX=0,cameraY=400,charge=0.5f;
     float photoWidth=256,photoHeight=192,timeScale=1,remaining=0;
-    int frames=0,playerAnimation=0,cameraState=0,photos=0,attempts=0,requiredPhotos=3;
+    float displayedRemaining=0;
+    int frames=0,playerAnimation=0,playerAimSprite=24,cameraState=0,photos=0,attempts=0,requiredPhotos=0;
     int score=0,highScore=0,lastPhotoScore=0;
     int photoTargets=0,photoBullets=0,photoResultTicks=0;
     bool photoSuccess=false,photoSelf=false;
     float photoDistanceMultiplier=1.2f;
     bool targetInFrame() const;
-    int flash=0;bool cleared=false,dead=false,paused=false;
+    int shutterFlashTicks() const {return m_flashTicks;}
+    unsigned shutterFlashAlpha() const {
+        return m_flashTicks>0?192u-(kShutterFlashDuration-m_flashTicks)*192u/kShutterFlashDuration:0u;
+    }
+    bool cleared=false,dead=false,paused=false;
     // Fatal only: a script or table the scene cannot run without is missing.
     // Unsupported opcodes and variables are recorded in diagnostics() and the
     // frame keeps advancing, matching the retail VM's record-and-continue.
@@ -106,6 +116,13 @@ public:
     // bullet.anm death burst exactly once, even after the simulation enters
     // the outcome state.
     unsigned collisionEvent=0;
+    enum class CollisionKind {None,Bullet,Enemy};
+    struct CollisionSource {
+        CollisionKind kind=CollisionKind::None;
+        unsigned id=0;
+        float x=0,y=0;
+    };
+    const CollisionSource& collisionSource() const {return m_collisionSource;}
     // Bumped for every shutter, including the automatic slot-10 discard when the
     // charge runs out. The result page follows this, not attempts (retail does not
     // count an automatic shutter as an attempt).
@@ -118,16 +135,24 @@ public:
     std::string spellName;
     unsigned spellEvent=0;
     bool spellActive=false;
-    float failureAge=0,successAge=-20;
-    bool outcomeReady()const{return dead?failureAge>=30:cleared&&successAge>=30;}
+    float failureAge=0,successAge=-34;
+    bool outcomeReady()const{return dead?failureAge>=30:m_successResultReady;}
+    bool shutterFrozen() const{return (cameraState==2||cameraState==4)&&m_cameraClock<=36;}
     // color is the retail ARGB tint (bullet.anm object +544); zero keeps the
     // animation's own colours. Photographed enemies spawn five coloured copies
     // of script 288, one per palette entry.
     // 0x41D460 seeds each script 288 spark slot with a random horizontal
     // drift (-1..1) and downward speed (2..4). The draws happen when the slot
     // is created, so they belong to the global stream and are captured here.
-    struct EffectEvent {int script;float x,y;unsigned follow=0;unsigned color=0;
-                        float vx=0,vy=0;};
+    struct EffectEvent {
+        int script;
+        float x,y;
+        unsigned follow=0,color=0;
+        bool enemyAnimation=false;
+        uint16_t seed=1;
+        bool initializedDuringUpdate=false;
+        bool shutterBurst=false;
+    };
     const auto& effects()const{return m_effects;}
     unsigned emitted=0,executed=0;
     unsigned volleyEvent=0;
@@ -144,27 +169,53 @@ private:
     void assign(Enemy&,Thread&,int id,float value,bool integer);
     void run(Enemy&,Thread&);
     void move(Enemy&);
+    void advanceEnemyPolarVelocity(Enemy&);
     void emit(Enemy&,Thread&,const format::EclCommand&);
     void spawn(int script,float x,float y,const Thread* parent=nullptr);
     void photograph();
     void runShutterErase();
+    void advanceShutterErase();
+    void advanceChargeItems();
+    void advancePhotoResult();
+    void advancePlayerAndCamera(const platform::InputState &input);
+    void advanceActivePlayer(float dx, float dy, bool shooting);
+    void advanceCameraCharge(bool shooting, bool shootPressed);
+    void advanceWorld();
+    void updateAimPose();
+    void startBulletAnimation(Bullet &bullet, int interrupt);
+    void startBulletTransform(Bullet &bullet);
+    float bulletSpriteWidth(const Bullet &bullet) const;
+    void advanceBulletsAndCollisions(bool shutterFrozen);
+    void finishTick();
     void tickBullet(Bullet&);
+    int allocateBulletSlot();
+    void deactivateBullet(Bullet &bullet);
+    void clearBullets();
     void sound(int id,float x=0,bool stop=false);
     void advanceActors();
     void recordFault(vm::Fault kind,uint16_t opcode=0,uint32_t offset=0,int detail=0);
     uint32_t random();float unit();
     format::EclFile m_ecl;
     std::deque<Enemy> m_enemies;
+    static constexpr int kBulletSlots = 1600;
+    std::bitset<kBulletSlots> m_occupiedBulletSlots;
+    int m_nextBulletSlot = 0;
     std::vector<Bullet> m_bullets;
+    std::array<ChargeItem,150> m_chargeItems{};
     std::vector<SoundEvent> m_sounds;
     std::vector<EffectEvent> m_effects;
+    const format::AnmTexture* m_enemyEffectAnimations=nullptr;
+    CollisionSource m_collisionSource;
     // 0x42AD60 (photo manager, priority 8) runs 0x407C90 three frames after the
     // shutter and then every frame: every bullet still touching the frozen photo
     // rectangle is erased and becomes a 294 burst plus one 288 spark.
-    std::map<int,BulletTierHeights> m_bulletTierHeights;
+    const format::AnmTexture* m_bulletAnimations=nullptr;
     bool m_erasing=false;
-    int m_burstDraws=0;
+    bool m_successResultReady=false;
+    std::vector<EffectEvent> m_pendingShutterBursts;
     int m_eraseTicks=0;
+    static constexpr int kShutterFlashDuration=15;
+    int m_flashTicks=0;
     float m_eraseX=0,m_eraseY=0,m_eraseHalfWidth=0,m_eraseHalfHeight=0;
     std::size_t m_timeline=0;
     float m_clock=0,m_cameraClock=0,m_chargeClock=0,m_cameraDistance=56,m_cameraAngle=-2;
@@ -176,8 +227,10 @@ private:
     // pinned from the shutter until the frame-35 leaf event).
     int m_shutterHold=0;
     float m_fast=5,m_slow=2.3f,m_fastDiagonal=2.8284271f,m_slowDiagonal=1.4142135f;
-    float m_hit=1,m_graze=1.4f;
+    float m_hit=1,m_graze=1.4f,m_itemReach=12;
     int m_chargeHeld=0,m_shiftReleased=0,m_previousHorizontal=0,m_mission=0;
+    float m_cameraAge=0;
+    int m_previousCameraAge=0;
     uint16_t m_seed=1;
     unsigned m_nextId=1;
     std::array<float,4> m_globals{};

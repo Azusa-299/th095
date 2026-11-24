@@ -114,7 +114,7 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
     const int count = n(1);
     const int layers = n(2);
     const int mode = command.opcode - 86;
-    if (type < 0 || type >= 24 || count < 0 || count > 1600 || layers < 0 || layers > 1600) {
+    if (type < 0 || type >= 24 || count < 0 || count > kBulletSlots || layers < 0 || layers > kBulletSlots) {
         recordFault(vm::Fault::InvalidOperand, command.opcode, command.offset, type);
         return;
     }
@@ -127,7 +127,8 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
         numeric::sub(playerX, numeric::add(enemy.x, enemy.shotX)));
     for (int layer = 0; layer < layers; ++layer)
         for (int index = 0; index < count; ++index) {
-            if (m_bullets.size() >= 1600) return;
+            const int slot = allocateBulletSlot();
+            if (slot < 0) return;
             float direction = angle;
             float velocity = layers <= 1
                 ? speed
@@ -172,6 +173,7 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
             const int flags = n(7);
             Bullet bullet;
             bullet.id = m_nextId++;
+            bullet.slot = slot;
             bullet.x = numeric::add(enemy.x, enemy.shotX);
             bullet.y = numeric::add(enemy.y, enemy.shotY);
             bullet.type = type;
@@ -191,8 +193,11 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
             }
             bullet.vx = numeric::mul(numeric::cos(direction), velocity);
             bullet.vy = numeric::mul(numeric::sin(direction), velocity);
-            bullet.appearance = bullet.flags & 8 ? 25 : bullet.flags & 4 ? 15 : bullet.flags & 2 ? 8 : 0;
-            m_bullets.push_back(bullet);
+            const int interrupt=bullet.flags&2?7:bullet.flags&4?8:bullet.flags&8?9:2;
+            bullet.appearing = interrupt != 2;
+            startBulletTransform(bullet);
+            startBulletAnimation(bullet, interrupt);
+            m_bullets.push_back(std::move(bullet));
             ++emitted;
         }
     if (n(7) & 512) {
@@ -259,7 +264,10 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
         switch (command.opcode) {
         case 0: break;
         case 1: enemy.alive = false; thread.script = -1; return;
-        case 2: thread.wait = float(n(0)); break;
+        case 2:
+            thread.wait = float(n(0));
+            if (thread.wait > 0) return;
+            break;
         case 4: jump(command.integer(0), command.integer(1)); break;
         case 5: {
             const int id = command.integer(2);
@@ -388,23 +396,19 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             break;
         }
         case 67: {
+            constexpr float pi = float(numeric::kPi), halfPi = float(numeric::kPi / 2);
+            const float randomAngle = numeric::mul(unit(), halfPi);
             float angle = playerX >= enemy.x
-                ? numeric::sub(numeric::div(numeric::mul(unit(), float(numeric::kPi)), 2),
-                               numeric::div(float(numeric::kPi), 4))
-                : numeric::wrapAngle(numeric::add(numeric::div(numeric::mul(unit(),
-                                                                           float(numeric::kPi)),
-                                                              2),
-                                                  numeric::mul(3.0f,
-                                                               numeric::div(float(numeric::kPi),
-                                                                            4))));
-            if (numeric::add(enemy.minX, 96) > enemy.x &&
-                (angle > numeric::div(float(numeric::kPi), 2) ||
-                 angle < numeric::div(-float(numeric::kPi), 2)))
-                angle = numeric::wrapAngle(numeric::sub(float(numeric::kPi), angle));
-            if (numeric::sub(enemy.maxX, 96) < enemy.x &&
-                angle > numeric::div(-float(numeric::kPi), 2) &&
-                angle < numeric::div(float(numeric::kPi), 2))
-                angle = numeric::wrapAngle(numeric::sub(float(numeric::kPi), enemy.angle));
+                ? numeric::sub(randomAngle, float(numeric::kPi / 4))
+                : numeric::wrapAngle(numeric::add(randomAngle, float(numeric::kPi * 3 / 4)));
+            if (enemy.x < numeric::add(enemy.minX, 96)) {
+                if (angle > halfPi) angle = numeric::sub(pi, angle);
+                else if (angle < -halfPi) angle = numeric::sub(-pi, angle);
+            }
+            if (enemy.x > numeric::sub(enemy.maxX, 96)) {
+                if (angle >= 0 && angle < halfPi) angle = numeric::sub(pi, enemy.angle);
+                else if (angle <= 0 && angle > -halfPi) angle = numeric::sub(-pi, angle);
+            }
             if (numeric::add(enemy.minY, 48) > enemy.y && angle < 0) angle = numeric::neg(angle);
             if (numeric::sub(enemy.maxY, 48) < enemy.y && angle > 0) angle = numeric::neg(angle);
             enemy.startX = enemy.x;
@@ -476,7 +480,7 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             enemy.extensions[slot] = {n(1), n(3), n(4), f(5), f(6), n(2)};
             break;
         }
-        case 102: m_bullets.clear(); break;
+        case 102: clearBullets(); break;
         case 103: enemy.shotSound = n(0); enemy.transformSound = n(1); break;
         case 104: {
             sound(14);
@@ -549,13 +553,12 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
         case 118:
             switch (n(0)) {
             case 0:
-                m_effects.push_back({291, enemy.x, enemy.y});
+                m_effects.push_back({291, enemy.x, enemy.y, 0, 0, false, seed(), true});
                 for (int i = 0; i < 32; ++i) {
-                    m_effects.push_back({290, enemy.x, enemy.y});
+                    m_effects.push_back({290, enemy.x, enemy.y, 0, 0, false, seed(), true});
                     // bullet.anm script 290 opens with ANM opcode 40 (variable
-                    // 10000 = random % 15). 0x404B80 executes script t=0 right
-                    // away, so each creation consumes one word_4BE208 draw.
-                    (void)random();
+                    // 10000 = random % 15) and three random float operands.
+                    for (int draw = 0; draw < 4; ++draw) (void)random();
                 }
                 sound(18);
                 timeScale = .25f;
@@ -594,7 +597,7 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
         case 149: scoreMultiplier = f(0); break;
         case 150:
             m_effects.push_back({n(0), numeric::add(enemy.x, enemy.shotX),
-                                 numeric::add(enemy.y, enemy.shotY)});
+                                 numeric::add(enemy.y, enemy.shotY), 0, 0, true});
             break;
         default:
             recordFault(vm::Fault::UnsupportedInstruction, command.opcode, command.offset);

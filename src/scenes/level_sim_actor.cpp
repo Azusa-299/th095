@@ -18,13 +18,18 @@ float easing(float x, int mode)
 
 } // namespace
 
+void LevelSimulation::advanceEnemyPolarVelocity(Enemy &enemy)
+{
+    enemy.angle = numeric::wrapAngle(
+        numeric::add(enemy.angle, numeric::mul(enemy.angularVelocity, timeScale)));
+    enemy.speed = numeric::add(enemy.speed, numeric::mul(enemy.acceleration, timeScale));
+}
+
 void LevelSimulation::move(Enemy &enemy)
 {
     const float oldX = enemy.x, oldY = enemy.y;
     if (enemy.moveMode == 1) {
-        enemy.angle = numeric::wrapAngle(
-            numeric::add(enemy.angle, numeric::mul(enemy.angularVelocity, timeScale)));
-        enemy.speed = numeric::add(enemy.speed, numeric::mul(enemy.acceleration, timeScale));
+        advanceEnemyPolarVelocity(enemy);
         enemy.x = numeric::add(enemy.x,
                                numeric::mul(numeric::mul(numeric::cos(enemy.angle), enemy.speed),
                                             timeScale));
@@ -38,9 +43,19 @@ void LevelSimulation::move(Enemy &enemy)
                                           ? numeric::div(enemy.moveTime, enemy.moveDuration)
                                           : 1.0f,
                                       enemy.ease);
-        enemy.x = numeric::add(enemy.startX, numeric::mul(enemy.deltaX, progress));
-        enemy.y = numeric::add(enemy.startY, numeric::mul(enemy.deltaY, progress));
-        if (enemy.moveTime >= enemy.moveDuration) enemy.moveMode = 0;
+        const float targetX = numeric::add(enemy.startX, numeric::mul(enemy.deltaX, progress));
+        const float targetY = numeric::add(enemy.startY, numeric::mul(enemy.deltaY, progress));
+        const float velocityX = numeric::sub(targetX, enemy.x);
+        const float velocityY = numeric::sub(targetY, enemy.y);
+        enemy.angle = numeric::atan2(velocityY, velocityX);
+        if (enemy.moveTime >= enemy.moveDuration) {
+            enemy.x = targetX;
+            enemy.y = targetY;
+            enemy.moveMode = 0;
+        } else {
+            enemy.x = numeric::mulAdd(velocityX, timeScale, enemy.x);
+            enemy.y = numeric::mulAdd(velocityY, timeScale, enemy.y);
+        }
     }
     if (enemy.boundsEnabled) {
         enemy.x = numeric::clamp(enemy.x, enemy.minX, enemy.maxX);
@@ -68,23 +83,23 @@ void LevelSimulation::move(Enemy &enemy)
         enemy.alive = false;
 }
 
-void LevelSimulation::tickBullet(Bullet &bullet)
+void LevelSimulation::startBulletAnimation(Bullet &bullet, int interrupt)
 {
-    bullet.age = numeric::add(bullet.age, timeScale);
-    bool appearing = false;
-    if (bullet.appearance > 0) {
-        bullet.x = numeric::add(bullet.x,
-                                numeric::mul(numeric::mul(bullet.vx, timeScale), .5f));
-        bullet.y = numeric::add(bullet.y,
-                                numeric::mul(numeric::mul(bullet.vy, timeScale), .5f));
-        bullet.appearance = numeric::sub(bullet.appearance, timeScale);
-        // 0x405120 moves a state-2 bullet at half speed, then checks the
-        // appearance counter at +284: while it is still positive the state flips
-        // to 1 and the same frame also runs the normal extension step and the
-        // full move, so the transition frame advances 1.5 steps.
-        appearing = bullet.appearance > 0;
+    if (!m_bulletAnimations) return;
+    if (bullet.animation.start(*m_bulletAnimations, bulletScript(bullet.type, bullet.color))) {
+        bullet.animation.interrupt(interrupt);
+        bullet.animation.update(timeScale);
     }
-    if (!appearing) {
+}
+
+float LevelSimulation::bulletSpriteWidth(const Bullet &bullet) const
+{
+    const auto *sprite = m_bulletAnimations ? m_bulletAnimations->sprite(bullet.animation.spriteId()) : nullptr;
+    return sprite ? sprite->w : 0.0f;
+}
+
+void LevelSimulation::startBulletTransform(Bullet &bullet)
+{
         // A zero concurrency field waits for all running effects. Timed
         // effects start one per tick; immediate operations can chain.
         for (int budget = 0; budget < 18 && bullet.extension < 18; ++budget) {
@@ -97,9 +112,8 @@ void LevelSimulation::tickBullet(Bullet &bullet)
                 continue;
             }
             if (extension.flags == 16384) {
-                bullet.type = extension.a;
-                bullet.color = extension.b;
-                ++bullet.spriteRevision;
+                if (m_bulletAnimations)
+                    bullet.animation.start(*m_bulletAnimations, bulletScript(extension.a, extension.b));
                 continue;
             }
             if (extension.flags == 131072) {
@@ -121,12 +135,30 @@ void LevelSimulation::tickBullet(Bullet &bullet)
             bullet.active.push_back(active);
             break;
         }
+}
+
+void LevelSimulation::tickBullet(Bullet &bullet)
+{
+    bullet.age = numeric::add(bullet.age, timeScale);
+    if (bullet.appearing) {
+        bullet.x = numeric::add(bullet.x,
+                                numeric::mul(numeric::mul(bullet.vx, timeScale), .5f));
+        bullet.y = numeric::add(bullet.y,
+                                numeric::mul(numeric::mul(bullet.vy, timeScale), .5f));
+        bullet.appearing = bullet.animation.alive() && bullet.animation.firstInteger() == 0;
+    }
+    if (!bullet.appearing) {
+        startBulletTransform(bullet);
         for (auto &active : bullet.active) {
             const auto &effect = active.effect;
+            if (effect.flags == 1) active.finished = int(active.time) > 16;
+            else if (effect.flags == 32768) active.finished = int(float(effect.a) - active.time) <= 0;
+            else if (effect.flags != 64) active.finished = active.time >= effect.a;
+            if (active.finished) continue;
             if (effect.flags == 1) {
                 const float speed = numeric::sub(
                     numeric::add(bullet.speed, 5.0f),
-                    numeric::div(numeric::mul(5.0f, active.time), 16.0f));
+                    numeric::div(numeric::mul(5.0f, float(int(active.time))), 16.0f));
                 bullet.vx = numeric::mul(numeric::cos(bullet.angle), speed);
                 bullet.vy = numeric::mul(numeric::sin(bullet.angle), speed);
             } else if (effect.flags == 16 && active.time < effect.a) {
@@ -154,7 +186,7 @@ void LevelSimulation::tickBullet(Bullet &bullet)
                 else {
                     sound(bullet.sound);
                     ++active.repeats;
-                    bullet.angle = numeric::wrapAngle(numeric::add(bullet.angle, effect.x));
+                    bullet.angle = numeric::add(bullet.angle, effect.x);
                     bullet.speed = active.speed;
                     speed = bullet.speed;
                     active.time = 0;
@@ -162,26 +194,25 @@ void LevelSimulation::tickBullet(Bullet &bullet)
                 bullet.vx = numeric::mul(numeric::cos(bullet.angle), speed);
                 bullet.vy = numeric::mul(numeric::sin(bullet.angle), speed);
             }
-            active.time = numeric::add(active.time, timeScale);
+            active.time = numeric::add(active.time, timeScale > .99f ? 1.0f : timeScale);
         }
         bullet.active.erase(
             std::remove_if(bullet.active.begin(), bullet.active.end(), [](const auto &active) {
-                return active.effect.flags == 1 ? active.time > 16
-                    : active.effect.flags == 64 ? active.repeats >= active.effect.b
-                                                : active.time >= active.effect.a;
+                return active.finished || (active.effect.flags == 64 && active.repeats >= active.effect.b);
             }),
             bullet.active.end());
         bullet.x = numeric::add(bullet.x, numeric::mul(bullet.vx, timeScale));
         bullet.y = numeric::add(bullet.y, numeric::mul(bullet.vy, timeScale));
     }
-    const bool grace = std::any_of(bullet.active.begin(), bullet.active.end(),
-                                   [](const auto &active) {
-                                       return active.effect.flags == 32768;
-                                   });
-    const float margin = bullet.type == 17 ? 32.0f : bullet.type >= 12 ? 16.0f : 8.0f;
-    if (!grace && (bullet.x + margin <= -192 || bullet.x - margin >= 192 ||
-                   bullet.y + margin <= 0 || bullet.y - margin >= 448))
-        bullet.alive = false;
+    const auto *sprite = m_bulletAnimations ? m_bulletAnimations->sprite(bullet.animation.spriteId()) : nullptr;
+    if (sprite && (bullet.x + sprite->w <= -192 || bullet.x - sprite->w >= 192 ||
+                            bullet.y + sprite->h <= 0 || bullet.y - sprite->h >= 448))
+        deactivateBullet(bullet);
+    if (bullet.alive) {
+        bullet.animation.update(timeScale);
+        bullet.animation.setOffset(320 + bullet.x, 16 + bullet.y);
+        bullet.animation.setRotation(bullet.angle + 1.5707963f);
+    }
 }
 
 } // namespace th95::scene
