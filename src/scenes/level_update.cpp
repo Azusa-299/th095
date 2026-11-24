@@ -71,14 +71,18 @@ void LevelScene::openOutcome(bool success){
         // playback never opens the live pages (states 3/5). It opens states 7/9
         // with the same full-screen panel and success/failure title as the live
         // pages (slot 1 + script 1/7 or slot 2 + script 2/11) plus pause.anm
-        // slots 19/20 ("再生" / "終了"); the best-shot and comment work is
-        // skipped entirely.
+        // slots 19/20 ("再生" / "終了"); only the score statistics and
+        // record-writing controls belong to the live result.
         m_playbackOutcome=true;m_menuSelection=1;
         m_menuCount=4;m_menuOptionBase=2;m_menuOptionCount=2;
         const int scripts[]={success?2:1,success?11:7,19,20};
         for(int i=0;i<m_menuCount;++i){
             m_menu[i].start(m_pause,scripts[i]);
             m_menu[i].update();
+        }
+        if(success){
+            m_bestSlot=runtimeBestSlot();
+            if(m_bestSlot>=0){m_bestPhoto.start(m_photo,2*m_bestSlot+1);m_bestPhoto.update();}
         }
         return;
     }
@@ -134,7 +138,7 @@ void LevelScene::beginMenuExit(MenuAction action,int fadeFrom){
     // five of its slots.
     m_menuAction=action;m_menuExitTicks=0;
     for(int i=std::max(0,fadeFrom);i<m_menuCount;++i)m_menu[i].interrupt(1);
-    if(m_menuKind==MenuKind::Success&&!m_playbackOutcome)m_bestPhoto.interrupt(1);
+    if(m_menuKind==MenuKind::Success)m_bestPhoto.interrupt(1);
 }
 void LevelScene::applyMenuAction(){
     const MenuAction action=m_menuAction;
@@ -160,21 +164,6 @@ int LevelScene::runtimeBestSlot() const{
     return best;
 }
 LevelScene::Result LevelScene::update(platform::InputState input){
-    // 0x435350/0x434830 run once per logic frame even while a menu is open:
-    // record mode appends the live input word, playback mode consumes one
-    // record. The menu task (priority 5) reads the live word_4BE21E, so a
-    // recorded Esc/confirm must never drive the page; only gameplay uses the
-    // injected 244/24A/24C words.
-    const platform::InputState live=input;
-    if(m_replayMode==ReplayMode::Play){
-        platform::InputState recorded;
-        if(!advanceReplay(recorded)&&!m_menuOpen){
-            m_result=Result::ReturnToTitle;return m_result;
-        }
-        if(m_menuOpen)input=live;
-        else{input=recorded;input.pause=false;input.confirm=false;input.cancel=false;}
-    }
-    if(m_replayMode==ReplayMode::Record)captureReplayTick(live);
     // Must run before the outcome guard: the boss-killing shutter can flip
     // m_result to Ready on the same tick its texture needs to be copied.
     if(m_photoReadbackSlot>=0) {
@@ -205,6 +194,11 @@ LevelScene::Result LevelScene::update(platform::InputState input){
         // The replay save pages own their own input and skip the result rows.
         if(m_menuKind==MenuKind::ReplayList||m_menuKind==MenuKind::ReplayName){
             updateReplaySave(input);
+            // State 13/14 still runs the generic animation update for the
+            // result-page container. Slot zero is the frozen result texture
+            // panel that supplies the retail filter behind the save text;
+            // updating every slot preserves any in-flight fade handles too.
+            for(int i=0;i<m_menuCount;++i)m_menu[i].update();
             return m_result;
         }
         // Retail states 2/4/6/8/10/12 ignore every key for eight ticks after a
@@ -285,15 +279,34 @@ LevelScene::Result LevelScene::update(platform::InputState input){
         for(int i=0;i<m_menuCount;++i)m_menu[i].update();
         return m_result;
     }
-    // Recording already appended this frame's live word at the top of update.
-    platform::InputState effective=input;
-    if(effective.pause){openMenu(false);return m_result;}
+    if(input.pause){openMenu(false);return m_result;}
+    if(m_replayMode==ReplayMode::Play){
+        if(!advanceReplay(input)){
+            if(m_sim.cleared)return stepGameplay({});
+            m_result=Result::ReturnToTitle;
+            return m_result;
+        }
+        input.pause=false;
+    }else if(m_replayMode==ReplayMode::Record){
+        captureReplayTick(input);
+    }
+    return stepGameplay(input);
+}
+
+LevelScene::Result LevelScene::stepGameplay(const platform::InputState &input)
+{
     const auto shutters=m_sim.shutterEvent;
     const auto oldCameraState=m_sim.cameraState;
-    m_sim.update(effective);
+    const float backgroundScale=m_sim.timeScale;
+    m_sim.update(input);
     if(m_sim.fault){
         if(m_audio){m_audio->stopEffect(42);m_audio->stopEffect(44);}
         m_result=m_replayMode==ReplayMode::Play?Result::ReturnToTitle:Result::Failed;
+        return m_result;
+    }
+    if(m_sim.cleared&&m_sim.outcomeReady()){
+        syncCountdown(false);
+        openOutcome(true);
         return m_result;
     }
     if(m_profile&&m_replayMode==ReplayMode::Record&&m_sim.attempts!=m_profileAttempts) {
@@ -316,18 +329,35 @@ LevelScene::Result LevelScene::update(platform::InputState input){
     }
     // The automatic slot-10 discard also opens the result page in retail, even
     // though it never counts as an attempt.
-    if(m_sim.shutterEvent!=shutters) {
+    const bool releasedShutter=m_sim.shutterEvent!=shutters;
+    if(releasedShutter) {
         beginPhoto();
     }
-    if(m_resultAge>0&&++m_resultAge==21){
+    if(m_resultAge>0&&++m_resultAge==57){
         if(m_audio)m_audio->playEffect(m_sim.photoSuccess?33:37,m_captureX-320);
         m_shotNotice.start(m_photo,m_sim.photoSuccess?33:34,320+m_sim.playerX,16+m_sim.playerY);
     }
-    m_world.update(m_sim.timeScale);syncVisuals();
-    // Playback shows the same result pages: the recorded keys then select one of
-    // the rows exactly as they did in the source run.
+    if(releasedShutter||!m_sim.shutterFrozen())m_world.update(backgroundScale);
+    syncVisuals();
     if(m_sim.outcomeReady()&&!m_menuOpen)openOutcome(m_sim.cleared&&!m_sim.dead);
     return m_result;
+}
+void LevelScene::syncCountdown(bool advanceAnimation){
+    const int ticks=std::max(0,int(m_sim.displayedRemaining));
+    if(ticks==0)return;
+    const int seconds=std::min(999,ticks/60);
+    const int hundredths=int((m_sim.displayedRemaining-seconds*60.0)*100.0/60.0)%100;
+    const int digits[]={seconds/100,seconds/10%10,seconds%10,10,hundredths/10,hundredths%10};
+    const int timerColor=ticks<300?8:ticks<600?7:0;
+    for(std::size_t index=0;index<m_timer.size();++index){
+        auto&digit=m_timer[index];
+        if(advanceAnimation){
+            if(timerColor&&timerColor!=m_timerColor)digit.interrupt(timerColor);
+            digit.update();
+        }
+        digit.setSprite(4+digits[index]);
+    }
+    if(advanceAnimation)m_timerColor=timerColor;
 }
 void LevelScene::syncLeafMarks(){
     // 0x42AD60 init builds the markers once per scene with k ascending from
@@ -447,7 +477,6 @@ void LevelScene::syncVisuals(){
     // 0x41D460 owns 150 effect-manager slots for the bullet sparks.  When all
     // of them are busy the request is dropped and only the 294 explosion of
     // that bullet survives.
-    size_t sparkSlots=size_t(std::count_if(m_effects.begin(),m_effects.end(),[](const auto&v){return v.managed;}));
     for(const auto&e:m_sim.effects()){
         if(e.script>=1000){
             if(e.script==1002){
@@ -475,7 +504,12 @@ void LevelScene::syncVisuals(){
             // The ring starts on the enemy and is dragged toward it afterwards.
             effect.x=e.x;effect.y=e.y;
         }
-        if(effect.animation.start(m_bullet,e.script,320+e.x,16+e.y,0x9E3779B9u*unsigned(m_sim.frames+m_effects.size()+1))){effect.animation.update();
+        const auto&effectFile=e.enemyAnimation?m_enemy:m_bullet;
+        const unsigned animationSeed=e.enemyAnimation||e.initializedDuringUpdate||e.shutterBurst
+            ?e.seed:0x9E3779B9u*unsigned(m_sim.frames+m_effects.size()+1);
+        if(effect.animation.start(effectFile,e.script,320+e.x,16+e.y,animationSeed)){
+            if(!e.enemyAnimation&&!e.initializedDuringUpdate)effect.animation.update();
+            effect.skipFirstUpdate=e.initializedDuringUpdate;
             if(e.script==210){
                 // ECL 0x68 copies player +272 into ANM integer variable 10008
                 // (+312). ECL 0x72 initialises +272 to the scene time limit and
@@ -486,19 +520,10 @@ void LevelScene::syncVisuals(){
                 effect.animation.setInteger(10008,static_cast<int>(m_sim.remaining));
             }
             if(e.color)effect.animation.setColor(e.color);
-            if(e.script==288){
-                if(sparkSlots>=150)continue;
-                ++sparkSlots;
-                // 0x41D460 seeded the slot when the gameplay module created
-                // it (0x4168D0/0x407C90), so reuse those global-stream draws
-                // instead of inventing a per-frame hash.
-                effect.managed=true;effect.x=e.x;effect.y=e.y;
-                effect.vx=e.vx;
-                effect.vy=e.vy;
-            }
             m_effects.push_back(std::move(effect));}
     }
     for(auto&e:m_effects){
+        if(e.skipFirstUpdate){e.skipFirstUpdate=false;continue;}
         if(e.animation.scriptId()==210){
             // Retail sub_415970 keeps the declaration streak (script 210) on the
             // enemy that declared the card: every tick it moves the animation
@@ -522,36 +547,9 @@ void LevelScene::syncVisuals(){
             e.animation.setOffset(320+i->x,16+i->y);
             const float scale=2*i->warning/std::max(1.0f,i->warningDuration);e.animation.setScale(scale,scale);
         }
-        if(e.managed){
-            // 0x41CE60: the first four ticks only advance the animation, the
-            // next sixteen drift with a (20-time)/20 speed decay, and after that
-            // the spark chases the player at 0.1..8 pixels per tick. A spark
-            // inside the player sprite box is freed by the manager.
-            e.age+=m_sim.timeScale;
-            if(e.age>=20.0f){
-                const float dx=m_sim.playerX-e.x,dy=m_sim.playerY-e.y;
-                const float length=std::sqrt(dx*dx+dy*dy);
-                if(length>0){e.vx=dx/length;e.vy=dy/length;}
-                e.x+=e.vx*e.speed;e.y+=e.vy*e.speed;
-                if(e.speed<8.0f)e.speed+=0.1f;
-            }else if(e.age>=4.0f){
-                const float factor=(20.0f-e.age)/20.0f;
-                e.x+=e.vx*factor;e.y+=e.vy*factor;
-            }
-            e.animation.setOffset(320+e.x,16+e.y);
-            // retail player +1008/+1012 half extents, modelled as the eight
-            // pixel half box the scene already uses for the player.
-            constexpr float half=8.0f;
-            if(e.age>=4.0f&&std::fabs(e.x-m_sim.playerX)<=half&&std::fabs(e.y-m_sim.playerY)<=half){
-                e.dead=true;
-                // 0x41CE60 frees the slot inside the player box and queues se 20
-                // at the spark position (0x439030).
-                if(m_audio)m_audio->playEffect(20,e.x);
-            }
-        }
         e.animation.update(m_sim.timeScale);
     }
-    m_effects.erase(std::remove_if(m_effects.begin(),m_effects.end(),[](const auto&e){return !e.animation.alive()||e.dead;}),m_effects.end());
+    m_effects.erase(std::remove_if(m_effects.begin(),m_effects.end(),[](const auto&e){return !e.animation.alive();}),m_effects.end());
     for(auto&e:m_entryEffects){
         const auto i=std::find_if(m_sim.enemies().begin(),m_sim.enemies().end(),[&](const auto&enemy){return enemy.id==e.follow;});
         if(i==m_sim.enemies().end()){e.rows[0]={};e.rows[1]={};continue;}
@@ -582,74 +580,71 @@ void LevelScene::syncVisuals(){
     }
     for(auto i=m_enemyVisuals.begin();i!=m_enemyVisuals.end();)if(!ids.count(i->first))i=m_enemyVisuals.erase(i);else ++i;
     ids.clear();
-    for(const auto&b:m_sim.bullets()){
-        ids.insert(b.id);auto&v=m_bulletVisuals[b.id];const int script=bulletScripts[std::clamp(b.type,0,23)]+b.color;
-        if(v.script!=script||v.revision!=b.spriteRevision){v.animation.start(m_bullet,script);v.animation.interrupt(b.appearance>0?(b.flags&8?9:b.flags&4?8:7):2);v.script=script;v.revision=b.spriteRevision;}
-        v.animation.update(m_sim.timeScale);
-        v.animation.setOffset(320+b.x,16+b.y);v.animation.setRotation(b.angle+1.5707963f);
+    for(const auto&item:m_sim.chargeItems()){
+        if(!item.id||item.age<4)continue;
+        ids.insert(item.id);
+        auto [visual,created]=m_itemVisuals.try_emplace(item.id);
+        if(created){visual->second.start(m_bullet,288);visual->second.setColor(item.color);}
+        visual->second.setOffset(320+item.x,16+item.y);
+        visual->second.update(m_sim.timeScale);
     }
-    for(auto i=m_bulletVisuals.begin();i!=m_bulletVisuals.end();)if(!ids.count(i->first))i=m_bulletVisuals.erase(i);else ++i;
-    const int playerScript=m_sim.cameraState==1?5:m_sim.playerAnimation;
-    if(m_playerScript!=playerScript){m_playerVisual.start(m_player,playerScript);m_playerScript=playerScript;}
-    m_playerVisual.setOffset(320+m_sim.playerX,16+m_sim.playerY);m_playerVisual.update();
+    for(auto visual=m_itemVisuals.begin();visual!=m_itemVisuals.end();)
+        if(!ids.count(visual->first))visual=m_itemVisuals.erase(visual);else ++visual;
+    const int playerScript=m_sim.playerAnimation;
+    if(m_playerScript!=playerScript||m_sim.cameraState==1){m_playerVisual.start(m_player,playerScript);m_playerScript=playerScript;}
+    m_playerVisual.setOffset(320+m_sim.playerX,16+m_sim.playerY);m_playerVisual.update(m_sim.timeScale);
     // retail routine uses the bullet manager's script 287 on layer 6.
     if(m_sim.focused&&!m_wasFocused)m_hitpoint.start(m_bullet,287);
     if(!m_sim.focused&&m_wasFocused)m_hitpoint.interrupt(1);
     m_wasFocused=m_sim.focused;
     m_hitpoint.setOffset(320+m_sim.playerX,16+m_sim.playerY);m_hitpoint.update();
     if(m_sim.dead)m_hitpoint={};
-    if(playerScript==5){
-        // retail routine derives the pose from the compass angle of the vector from the
-        // player to the viewfinder centre: 0 = up, advancing clockwise. Sprite 24 is the
-        // upward pose, so sprite = 24 + sector with an eighth-turn bias for rounding.
-        const float dx=m_sim.cameraX-m_sim.playerX,dy=m_sim.cameraY-m_sim.playerY;
-        float a=std::atan2(dx,-dy)+0.3926991f;
-        if(a<0.0f)a+=6.2831855f;
-        m_playerVisual.setSprite(24+int(a/0.7853982f)%8);
-    }
+    if(playerScript==5)m_playerVisual.setSprite(m_sim.playerAimSprite);
     for(auto&a:m_borders)a.update();
     m_intro.update();
-    const int ticks=std::max(0,int(m_sim.remaining)),seconds=ticks/60,hundredths=ticks%60*100/60;
-    const int digits[]={seconds/100,seconds/10%10,seconds%10,10,hundredths/10,hundredths%10};
-    const int timerColor=ticks<300?8:ticks<600?7:0;
-    for(int i=0;i<6;++i){auto&a=m_timer[i];if(timerColor&&timerColor!=m_timerColor)a.interrupt(timerColor);a.update();a.setSprite(4+digits[i]);a.setAlpha(m_sim.remaining>0?255:0);}m_timerColor=timerColor;
+    syncCountdown(true);
     // retail routine creates only 22/23 for the ordinary reticle. Keep their own
     // fade, rotation and charge pulse instead of overwriting scale/alpha.
-    if(m_sim.frames>=60&&(m_sim.cameraState==0||m_sim.cameraState==3)){
+    if(m_sim.frames>60&&(m_sim.cameraState==0||m_sim.cameraState==3)){
         const int branch=m_sim.charge>=1?2:3;
         if(branch!=m_cameraChargeBranch){
             for(auto&a:m_camera)a.interrupt(branch);
             for(auto&a:m_percent)a.interrupt(branch);
+            m_cameraStatus.start(m_photo,branch==2?31:32);
             m_cameraChargeBranch=branch;
         }
     }
     const bool bossInFrame=m_sim.targetInFrame();
     m_camera[0].animateColor((m_sim.cameraState==1||m_sim.charge>=1)&&bossInFrame?0xFFFF2020:0xFFFFFFFF,1);
     for(auto&a:m_camera){a.update();a.setOffset(320+m_sim.cameraX,16+m_sim.cameraY);a.setEnabled(!m_sim.dead);}
-    for(auto&a:m_photoResult)a.update();
-    for(auto&a:m_resultDigits)a.update();
-    for(auto&p:m_photographs){p.animation.update();for(auto&a:p.digits)a.update();}
+    updatePhotoDisplay();
+    for(std::size_t index=0;index<m_photographs.size();++index){
+        auto&photo=m_photographs[index];
+        if(int(index)!=m_photoSlot||m_resultAge>=4)photo.animation.update();
+    }
     m_shotNotice.update();
     const int percent=std::clamp(int(m_sim.charge*100),0,100);const int p[]={percent/100,percent/10%10,percent%10,10};
-    for(int i=0;i<4;++i){auto&a=m_percent[i];a.update();a.setOffset(320+m_sim.cameraX-36+9*i,16+m_sim.cameraY-12);a.setSprite(15+p[i]);a.setEnabled(!m_sim.dead&&(i>=2||(i==0?percent>=100:percent>=10)));}
+    for(int i=0;i<4;++i){auto&a=m_percent[i];if(m_sim.frames>60)a.update();a.setOffset(320+m_sim.cameraX-36+9*i,16+m_sim.cameraY-12);a.setSprite(15+p[i]);a.setEnabled(!m_sim.dead&&(i>=2||(i==0?percent>=100:percent>=10)));}
     if(m_sim.cameraState==1){
         if(m_oldCameraState!=1){
             for(int i=0;i<5;++i)m_aim[i].start(m_photo,24+i);
-            // retail routine binds these inline VMs only on their first activation;
-            // later photographs resume their existing UV scroll phase.
-            for(int i=0;i<3;++i){if(!m_aimOutside[i].alive())m_aimOutside[i].start(m_photo,37+i);m_aimOutside[i].setEnabled(true);}
         }
         if(m_oldCameraState!=1||bossInFrame!=m_wasBossInFrame)for(auto&a:m_aim)a.interrupt(bossInFrame?2:3);
         // retail routine orders corners bottom-left, top-left, top-right, bottom-right.
         for(int i=0;i<4;++i){auto&a=m_aim[i];a.update();const float x=(i<2?-1:1)*m_sim.photoWidth/2,y=(i==0||i==3?1:-1)*m_sim.photoHeight/2;a.setOffset(320+m_sim.cameraX+x,16+m_sim.cameraY+y);}
         m_aim[4].update();m_aim[4].setOffset(320+m_sim.cameraX,16+m_sim.cameraY);m_aim[4].setScale(m_sim.charge*2,m_sim.charge*2);
-        // retail routine temporarily sets timeScale=1 for these three animations.
-        for(auto&a:m_aimOutside)a.update();
+        for(std::size_t index=0;index<m_aimOutside.size();++index){
+            auto&animation=m_aimOutside[index];
+            if(!animation.alive())animation.start(m_photo,37+int(index));
+            else animation.update();
+            animation.setEnabled(true);
+        }
         m_cameraStatus={};
-    }else if(m_oldCameraState==1){m_aim={};for(auto&a:m_aimOutside)a.setEnabled(false);}
-    if(m_sim.frames>=60&&(m_sim.cameraState==0||m_sim.cameraState==3)){
-        const int script=m_sim.charge>=1?31:32;
-        if(m_oldCameraState!=0||!m_cameraStatus.alive()||m_cameraStatus.spriteId()!=(script==31?27:28))m_cameraStatus.start(m_photo,script);
+    }else if(m_oldCameraState==1){
+        m_aim={};
+        for(auto&animation:m_aimOutside){animation.update();animation.setEnabled(false);}
+    }
+    if(m_sim.cameraState==0||m_sim.cameraState==3){
         m_cameraStatus.setOffset(320+m_sim.cameraX,16+m_sim.cameraY);m_cameraStatus.update();
     }
     m_wasBossInFrame=bossInFrame;

@@ -15,7 +15,7 @@ void LevelScene::ascii(IDirect3DDevice9*d,const char*text,float x,float y,DWORD 
     // The retail fixed advance is nine pixels; glyphs are 14.
     for(const unsigned char*p=reinterpret_cast<const unsigned char*>(text);*p;++p){m_ascii.draw(d,*p-32,x,y,tint);x+=9;}
 }
-void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects){
+void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects,const EntranceLayer& entrance){
     DWORD background=0x80808080,objects=0x80808080;
     if(aimingEffects){
         // Retail only modulates the world animation while aiming (its colour
@@ -27,7 +27,9 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects){
     }
     m_world.draw(d,background);
     const RECT field{128,16,512,464};d->SetScissorRect(&field);d->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
+    if(aimingEffects){drawAimOutside(d);d->SetScissorRect(&field);}
     for(int layer=0;layer<=6;++layer){
+        if(entrance)entrance(d,layer);
         // The declaration backdrop is two field-sized quads. Row 1 is the base
         // plate (enm1 page 1 is solid black, enm2 page 1 a near-black brown) and
         // is drawn opaque so it masks the 3D field; row 0 adds the card's colour
@@ -41,9 +43,9 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects){
             if(e.rows[1].alive())e.rows[1].drawOpaque(d,objects);
             if(e.rows[0].alive())e.rows[0].draw(d,objects);
         }
-        for(const auto&b:m_sim.bullets())if(bulletLayers[std::clamp(b.type,0,23)]==layer){const auto i=m_bulletVisuals.find(b.id);if(i!=m_bulletVisuals.end())i->second.animation.draw(d,objects);}
-        if(layer==3)for(const auto&e:m_sim.enemies())if(!e.hidden){const auto i=m_enemyVisuals.find(e.id);if(i!=m_enemyVisuals.end())i->second.animation.draw(d,objects);}
-        if(layer==4&&!m_sim.dead)m_playerVisual.draw(d,objects);
+        if(layer==3)for(const auto&e:m_sim.enemies())if(!e.hidden){const auto i=m_enemyVisuals.find(e.id);if(i!=m_enemyVisuals.end())i->second.animation.drawLegacyRaster(d);}
+        for(const auto&b:m_sim.bullets())if(bulletLayers[std::clamp(b.type,0,23)]==layer)b.animation.drawLegacyRaster(d);
+        if(layer==4&&!m_sim.dead)m_playerVisual.drawLegacyRaster(d);
         if(layer==6){
             m_hitpoint.draw(d,objects);
             // Retail registers the ascii brush before the text strip, so it
@@ -55,8 +57,12 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects){
         }
         if(layer==6)for(const auto&[id,circle]:m_spawnCircles)circle.draw(d,objects);
         // TH95_FILTER210 debug filter removed; draw everything on its layer.
-        for(const auto&e:m_effects)if(e.animation.layer()==layer&&!(e.managed&&e.age<4.0f))e.animation.draw(d,objects);
+        for(const auto&e:m_effects)if(e.animation.layer()==layer){
+            if(e.animation.scriptId()==294)e.animation.drawLegacyRaster(d);
+            else e.animation.draw(d,objects);
+        }
     }
+    for(const auto&[id,item]:m_itemVisuals)item.draw(d,objects);
     m_deathFlash.draw(d);for(const auto&a:m_deathParticles)a.draw(d);
     d->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);
 }
@@ -72,25 +78,16 @@ void LevelScene::drawAimOutside(IDirect3DDevice9*d){
         d->SetScissorRect(&rect);for(const auto&a:m_aimOutside)a.draw(d);
     }
 }
-void LevelScene::renderGameplay(IDirect3DDevice9*d){
+void LevelScene::renderGameplay(IDirect3DDevice9*d,const EntranceLayer& entrance){
     if(!m_loaded||!d)return;
-    // The result picture is the playfield captured while aiming: retail freezes
-    // the shutter frame, so the untinted aiming snapshot is reused instead of the
-    // tinted frame drawn on release.
-    const bool needWorldFrame=m_sim.cameraState==1;
-    if(needWorldFrame&&m_worldFrame.renderTarget(d,640,480)){
-        Target target(d,m_worldFrame);
-        if(target.active){drawWorld(d);m_worldFrameReady=true;}
-    }
     if(m_capturePending)capturePhoto(d);
-    if(m_sim.cameraState==1)drawWorld(d,true);else drawWorld(d);
+    drawWorld(d,m_sim.cameraState==1,entrance);
     const RECT field{128,16,512,464};d->SetScissorRect(&field);d->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
-    if(m_sim.cameraState==1){drawAimOutside(d);d->SetScissorRect(&field);}
     for(const auto&a:m_camera)a.draw(d);
     if(m_sim.cameraState==0||m_sim.cameraState==3)m_cameraStatus.draw(d);
     for(const auto&a:m_percent)a.draw(d);
-    if(m_sim.cameraState==1)for(const auto&a:m_aim)a.draw(d);
-    if(m_sim.flash)platform::drawQuad(d,nullptr,128,16,384,448,(DWORD(m_sim.flash*24)<<24)|0xFFFFFF);
+    if(m_sim.cameraState==1)for(const auto&a:m_aim)a.drawLegacyRaster(d);
+    if(entrance)entrance(d,7);
     d->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);
     for(const auto&a:m_borders)a.draw(d);
     // front.anm script 12 markers sit on layer 8, i.e. over the layer-7 border
@@ -107,19 +104,28 @@ void LevelScene::renderGameplay(IDirect3DDevice9*d){
     // Retail paints the case-0x23 orange leaf and white flash on layer 8,
     // above the layer-7 photo frame, so they must be drawn after drawPhotos.
     for(const auto&flash:m_leafFlashes)flash.draw(d);
-    std::snprintf(text,sizeof(text),"%2d-%d",1,m_mission+1);ascii(d,text,464,32,white);
+    std::snprintf(text,sizeof(text),"%2d-%d",m_levelProfile.level+1,m_levelProfile.scene+1);ascii(d,text,464,32,white);
+    if(const DWORD opacity=m_sim.shutterFlashAlpha()){
+        platform::drawQuad(d,nullptr,128,16,384,448,(opacity<<24)|0xFFAFCF);
+    }
 }
-void LevelScene::render(IDirect3DDevice9*d){
+void LevelScene::render(IDirect3DDevice9*d,const EntranceLayer& entrance){
     if(!m_loaded||!d)return;
     if(!m_menuOpen){
-        renderGameplay(d);
+        renderGameplay(d,entrance);
     }else if(m_menuCapturePending){
-        if(m_gameFrame.renderTarget(d,640,480)){Target target(d,m_gameFrame);if(target.active)renderGameplay(d);}
-        else renderGameplay(d);
+        if(m_gameFrame.renderTarget(d,640,480)){Target target(d,m_gameFrame);if(target.active)renderGameplay(d,entrance);}
+        else renderGameplay(d,entrance);
         if(m_menuFrame.renderTarget(d,128,128)){
             Target target(d,m_menuFrame);
             if(target.active){
-                platform::drawQuad(d,m_gameFrame.get(),0,0,128,128,0xFFFFFFFF,128.0f/640,16.0f/480,512.0f/640,464.0f/480);
+                constexpr float sourceBiasX=0.25f-384.0f/256.0f;
+                constexpr float sourceBiasY=0.25f-448.0f/256.0f;
+                platform::drawQuad(d,m_gameFrame.get(),0,0,128,128,0xFFFFFFFF,
+                                   (128+sourceBiasX)/640,(16+sourceBiasY)/480,
+                                   (512+sourceBiasX)/640,(464+sourceBiasY)/480,
+                                   false,0,true,D3DTEXF_POINT);
+                m_menu[0].setOffset(0.5f,0.5f);
                 m_menuCapturePending=false;
             }
         }
@@ -127,17 +133,18 @@ void LevelScene::render(IDirect3DDevice9*d){
     if(m_menuOpen){
         if(m_gameFrame.get())platform::drawQuad(d,m_gameFrame.get(),0,0,640,480);
         if(m_menuKind==MenuKind::ReplayList||m_menuKind==MenuKind::ReplayName){
+            // The save states retain the result page's slot-zero panel.  It
+            // scales the captured 384x448 field from menuFrame and provides
+            // the same semitransparent filter/mask as the retail page.
+            for(int i=0;i<m_menuCount;++i)m_menu[i].draw(d);
             drawReplaySave(d);
             return;
         }
         for(int i=0;i<m_menuCount;++i)m_menu[i].draw(d);
+        if(m_menuKind==MenuKind::Success)m_bestPhoto.drawPixelAligned(d);
         // 0x429C80 only prints the state-5 statistics; the eight-tick close wait
         // (state 6) keeps drawing the fading animations but not the numbers.
         if(m_menuKind==MenuKind::Success&&!m_playbackOutcome){
-            // The best-photo animation keeps drawing during the eight-tick
-            // close wait (retail draws slots 23/24 in every state); only the
-            // statistics block belongs to state 5.
-            m_bestPhoto.draw(d);
             if(m_menuAction==MenuAction::None){
                 char text[80];const DWORD color=(DWORD(std::min(255,m_menuTicks*255/32))<<24)|0xFFFFFF;
                 // 0x429C80 compares the shown slot with 0x429450's highest-scoring

@@ -235,7 +235,9 @@ void StartupScene::render(IDirect3DDevice9 *device)
         }
     }
     else if(m_phase==Phase::Level){
-        m_level.render(device);
+        m_level.render(device,[this](IDirect3DDevice9 *target,int layer){
+            m_title.renderReplayEntranceLayer(target,layer);
+        });
         m_missionSelect.renderOverlay(device);
     }
     else if(m_logo.get())platform::drawQuad(device,m_logo.get(),0,0,640,480);

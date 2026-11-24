@@ -85,6 +85,8 @@ public:
     bool updateOption(const OptionInput &input);
     // Title menu item 1 is retail state 3: four pages of twenty recorded runs.
     bool openReplayBrowser();
+    void queueReplayPlayback(const std::filesystem::path &path);
+    void renderReplayEntranceLayer(IDirect3DDevice9 *device,int layer) const;
     bool replayBrowserActive() const {return m_replayActive;}
     int replayPage() const {return m_replayPage;}
     int replayCursor() const {return m_replayCursor;}
@@ -118,8 +120,10 @@ private:
     format::AnmTexture m_ascii;
     std::array<format::AnmAnimation,4> m_replayBackground;
     std::array<format::ReplaySlot,format::kReplaySlots> m_replaySlots;
-    std::filesystem::path m_replayPath,m_dataDirectory;
+    std::filesystem::path m_replayPath,m_pendingReplayPath,m_dataDirectory;
     int m_replayPage=0,m_replayCursor=0,m_replayTicks=0,m_replayRemember=0;
+    int m_replayStartDelay=0;
+    bool m_replayEntrance=false;
     bool m_replayActive=false,m_asciiReady=false;
     IDirect3DDevice9 *m_device=nullptr;
     int m_menuDelay=0;

@@ -3,6 +3,7 @@
 #include "../log.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -87,9 +88,12 @@ void LevelScene::captureReplayTick(const platform::InputState &input)
     // Retail stores held, pressed and released as three u16 words and samples
     // the FPS byte before the first input word (frame counter % 30 == 0).
     if (m_replayTick % 30 == 0) {
-        m_replay.trailer.push_back(60);
+        const double measured = m_frameRate.rate();
+        const double fps = measured > 0.0 ? measured : 60.0;
+        m_replay.trailer.push_back(uint8_t(std::lround(std::min(fps, 255.0))));
     }
-    const uint16_t pressed = uint16_t(held & ~m_replayHeld);
+    const uint16_t pressed = uint16_t((held & ~m_replayHeld & ~kShoot) |
+                                      (input.shoot ? kShoot : 0));
     const uint16_t released = uint16_t(m_replayHeld & ~held);
     const std::size_t at = m_replay.input.size();
     m_replay.input.resize(at + 6);
@@ -109,16 +113,9 @@ bool LevelScene::advanceReplay(platform::InputState &input)
     if (m_replayMode != ReplayMode::Play) {
         return true;
     }
-    const std::size_t at = m_replayTick * 6;
-    if (at + 6 > m_replay.input.size()) {
-        return false;
-    }
-    const auto get = [&](std::size_t offset) {
-        return uint16_t(m_replay.input[at + offset]) |
-               uint16_t(m_replay.input[at + offset + 1]) << 8;
-    };
-    // Words are held, pressed, released; the pressed word is the second one.
-    decodeMask(get(0), get(1), input);
+    const auto tick = m_replay.tickAt(m_replayTick);
+    if (!tick) return false;
+    decodeMask(tick->held, tick->pressed, input);
     ++m_replayTick;
     return true;
 }
@@ -131,6 +128,7 @@ void LevelScene::restartReplayPlayback()
     m_sim.setSeed(m_replay.header.seed);
     m_replayTick = 0;
     m_replayHeld = 0;
+    m_result = Result::Running;
 }
 
 void LevelScene::stampReplayResult()

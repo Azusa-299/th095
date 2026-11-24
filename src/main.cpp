@@ -17,6 +17,7 @@
 #include "platform/input.hpp"
 #include "platform/window.hpp"
 #include "scenes/startup.hpp"
+#include "sim/replay_trace.hpp"
 
 namespace {
 
@@ -89,6 +90,8 @@ void usage()
     std::printf("  th95.exe --audio-test [dat]      verify all effect buffers and independent stops\n");
     std::printf("  th95.exe --level-test <dir> [dat]  capture six LV1 attacks, hits and final-photo results\n");
     std::printf("  th95.exe --frame-test <dir> [dat]  measure 600 real-time LV1 frames with audio\n");
+    std::printf("  th95.exe --replay-trace <rpy> <jsonl> [dat]  trace replay logic without a window\n");
+    std::printf("  th95.exe --replay-frames <rpy> <dir> [dat]  capture replay checkpoints\n");
     std::printf("    --score <file> uses a read-only score sample and captures every visible group\n");
     std::printf("  default dat: th095.dat\n");
 }
@@ -186,6 +189,52 @@ int cmdExtract(const std::filesystem::path &datPath, const std::filesystem::path
 
     std::printf("-- extracted: exact=%d short=%d failed=%d\n", exact, shortCount, failed);
     return 0;
+}
+
+int replayFrames(const std::filesystem::path&datPath,const std::filesystem::path&replay,
+                 const std::filesystem::path&directory){
+    std::filesystem::create_directories(directory);
+    th95::Archive archive;
+    th95::platform::Window window;
+    th95::platform::Renderer renderer;
+    if(!archive.open(datPath)||!window.create("th95 replay verification",640,480)||
+       !renderer.init(window.handle(),640,480)||!th95::platform::gfxInit())return 1;
+    th95::scene::TitleScene title;
+    if(!title.load(archive,renderer.device(),datPath.parent_path()/"thbgm.dat"))return 1;
+    for(int frame=0;frame<60;++frame)title.update(1.0/60);
+    if(!title.openReplayBrowser())return 1;
+    for(int frame=0;frame<30;++frame)title.update(1.0/60);
+    title.queueReplayPlayback(replay);
+    std::filesystem::path selectedReplay;
+    for(int frame=0;frame<40&&selectedReplay.empty();++frame){
+        title.update(1.0/60);
+        if(auto selected=title.consumeReplayPath();!selected.empty())selectedReplay=std::move(selected);
+    }
+    th95::scene::LevelScene level;
+    if(selectedReplay.empty()||!level.load(archive,renderer.device(),0,nullptr,nullptr,selectedReplay)||!level.playback())return 1;
+    constexpr std::array checkpoints={0,60,240,420,427,431,447,463,550,892,910,1597,1617,1647,1736};
+    const auto ticks=level.playback()->tickCount();
+    if(!ticks)return 1;
+    int resultFrames=0;
+    for(std::size_t tick=0;tick<ticks+240;++tick){
+        title.update(1.0/60);
+        if(!window.poll()||level.update({})!=th95::scene::LevelScene::Result::Running)return 1;
+        if(level.showingReplayOutcome())++resultFrames;
+        if(!renderer.beginFrame())return 1;
+        level.render(renderer.device(),[&title](IDirect3DDevice9 *target,int layer){
+            title.renderReplayEntranceLayer(target,layer);
+        });
+        renderer.endFrame();
+        const int tickNumber=int(tick);
+        if(std::find(checkpoints.begin(),checkpoints.end(),tickNumber)!=checkpoints.end()&&
+           !renderer.capture(directory/(std::to_string(tickNumber)+".png")))return 1;
+        if(resultFrames==60){
+            if(!renderer.capture(directory/"result.png"))return 1;
+            return level.replayTicksConsumed()==ticks?0:2;
+        }
+        renderer.present();
+    }
+    return 1;
 }
 
 int levelTest(const std::filesystem::path&datPath,const std::filesystem::path&directory){
@@ -324,7 +373,7 @@ int levelTest(const std::filesystem::path&datPath,const std::filesystem::path&di
         };
         auto&failedSim=failedLevel.simulation();failedSim.invulnerable=true;for(int t=0;t<400;++t)failedLevel.update({});
         failedSim.invulnerable=false;
-        const auto collisionBullet=std::find_if(failedSim.bullets().begin(),failedSim.bullets().end(),[](const auto&b){return b.alive&&b.radius>0&&b.appearance<=0&&b.grace<=0&&b.y>180&&b.y<420&&std::abs(b.x)<175;});
+        const auto collisionBullet=std::find_if(failedSim.bullets().begin(),failedSim.bullets().end(),[](const auto&b){return b.alive&&b.radius>0&&!b.appearing&&b.grace<=0&&b.y>180&&b.y<420&&std::abs(b.x)<175;});
         if(collisionBullet!=failedSim.bullets().end()){
             failedSim.playerX=collisionBullet->x+collisionBullet->vx*failedSim.timeScale;
             failedSim.playerY=collisionBullet->y+collisionBullet->vy*failedSim.timeScale;
@@ -409,23 +458,36 @@ int audioTest(const std::filesystem::path&datPath){
     th95::platform::InputState pause;pause.pause=true;level.update(pause);
     expect(!audio.effectPlaying(42)&&audio.effectPlaying(32),"pause");
     for(int t=0;t<15;++t)level.update({});
-    level.update(pause);level.update(charge);expect(audio.effectPlaying(42),"resume");
+    // The retail pause page keeps its rows alive for eight ticks after the
+    // resume edge.  Do not sample the gameplay voice until that transition
+    // has completed; otherwise this check only tests the menu animation.
+    level.update(pause);
+    for(int t=0;t<8;++t)level.update({});
+    level.update(charge);expect(audio.effectPlaying(42),"resume");
     level.update({});expect(!audio.effectPlaying(42),"resume-stop");
     sim.charge=.9999f;level.update({});expect(audio.effectPlaying(43),"ready");
     sim.cameraX=0;sim.cameraY=128;
     th95::platform::InputState shoot;shoot.shoot=shoot.shootHeld=true;level.update(shoot);
     expect(audio.effectPlaying(44)&&audio.effectPlaying(46),"aim");
     level.update({});expect(!audio.effectPlaying(44)&&audio.effectPlaying(41)&&audio.effectPlaying(15),"shutter");
-    for(int t=0;t<20;++t)level.update({});
-    expect(sim.photoSuccess&&audio.effectPlaying(33),"success-result");
+    bool successResult=false;
+    for(int t=0;t<80;++t){
+        level.update({});
+        successResult=successResult||audio.effectPlaying(33);
+    }
+    expect(sim.photoSuccess&&successResult,"success-result");
     for(int t=0;t<80;++t)level.update({});
     sim.charge=1;sim.cameraX=0;sim.cameraY=400;level.update(shoot);level.update({});
-    for(int t=0;t<20;++t)level.update({});
-    expect(!sim.photoSuccess&&audio.effectPlaying(37),"miss-result");
+    bool missResult=false;
+    for(int t=0;t<80;++t){
+        level.update({});
+        missResult=missResult||audio.effectPlaying(37);
+    }
+    expect(!sim.photoSuccess&&missResult,"miss-result");
     sim.restart();sim.invulnerable=false;
     for(int t=0;t<140;++t)level.update({});
     const th95::scene::LevelSimulation::Bullet*collision=nullptr;
-    for(const auto&b:sim.bullets())if(b.alive&&b.radius>0&&b.appearance<=0&&b.grace<=0&&b.y>180&&b.y<420&&std::abs(b.x)<175){collision=&b;break;}
+    for(const auto&b:sim.bullets())if(b.alive&&b.radius>0&&!b.appearing&&b.grace<=0&&b.y>180&&b.y<420&&std::abs(b.x)<175){collision=&b;break;}
     if(collision){sim.playerX=collision->x+collision->vx*sim.timeScale;sim.playerY=collision->y+collision->vy*sim.timeScale;}
     else{for(const auto&e:sim.enemies())if(e.alive&&e.collision){sim.playerX=e.x;sim.playerY=e.y;break;}}
     level.update({});
@@ -451,7 +513,10 @@ int audioTest(const std::filesystem::path&datPath){
     heldPlayback=heldPlayback&&!audio.effectPlaying(44)&&audio.effectPlaying(41)&&audio.effectPlaying(15)&&stops==1;
     std::printf("%s 60 Hz held Z focus sample continues with stage BGM until shutter (starts=%d stops=%d)\n",heldPlayback?"PASS":"FAIL",starts,stops);
     passed=passed&&heldPlayback;
-    for(int t=0;t<85;++t)heldLevel.update({});
+    // A shutter result occupies camera states 2 and 3 for 116 ticks before
+    // the next aim can begin.  Waiting on the state keeps this check valid
+    // when the result timing changes with the replay clock.
+    for(int t=0;t<160&&heldSim.cameraState!=0;++t)heldLevel.update({});
     heldSim.charge=1;heldLevel.update(shoot);
     bool exhaustedPlayback=audio.effectPlaying(44);
     for(int t=0;t<60&&heldSim.cameraState==1;++t){Sleep(16);audio.update();heldLevel.update(shoot);}
@@ -1076,6 +1141,19 @@ int main()
             datPath = args[2];
         }
         return cmdVerify(resolveDatPath(datPath.wstring()));
+    }
+    if (args.size() >= 2 && args[1] == L"--replay-trace") {
+        if (args.size() < 4 || args.size() > 5) {
+            std::fputs("usage: th95.exe --replay-trace <rpy> <jsonl> [dat]\n", stderr);
+            return 2;
+        }
+        if (args.size() == 5) datPath = args[4];
+        return th95::sim::traceReplay(resolveDatPath(datPath.wstring()), args[2], args[3]);
+    }
+    if(args.size()>=2&&args[1]==L"--replay-frames"){
+        if(args.size()<4||args.size()>5)return 2;
+        if(args.size()==5)datPath=args[4];
+        return replayFrames(resolveDatPath(datPath.wstring()),args[2],args[3]);
     }
     if (args.size() >= 3 && args[1] == L"--extract") {
         if (args.size() >= 4) {

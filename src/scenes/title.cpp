@@ -134,9 +134,12 @@ bool TitleScene::openReplayBrowser()
     m_replayRemember=0;
     m_replayTicks=0;
     m_replayPath.clear();
+    m_pendingReplayPath.clear();
+    m_replayStartDelay=0;
+    m_replayEntrance=false;
     const int scripts[4]={104,105,31,71};
     for(int i=0;i<4;++i)
-        if(!m_replayBackground[std::size_t(i)].start(m_title,scripts[i]))return false;
+        if(!m_replayBackground[std::size_t(i)].start(m_title,scripts[i],scripts[i]==105?512.0f:0.0f))return false;
     m_replayActive=true;
     m_selected=1;
     // Retail state 3 retires the shared title layers like the other sub-modes.
@@ -147,6 +150,23 @@ bool TitleScene::openReplayBrowser()
     m_versionAnimation.interrupt(3);
     return true;
 }
+void TitleScene::queueReplayPlayback(const std::filesystem::path &path)
+{
+    if(!m_replayActive||path.empty())return;
+    m_pendingReplayPath=path;
+    m_replayStartDelay=40;
+    m_replayActive=false;
+}
+
+void TitleScene::renderReplayEntranceLayer(IDirect3DDevice9 *device,int layer) const
+{
+    if(!m_replayEntrance)return;
+    for(const auto &animation:m_background)if(animation.layer()==layer)animation.draw(device);
+    for(const auto &animation:m_replayBackground)if(animation.layer()==layer)animation.draw(device);
+    for(const auto &animation:m_particles)if(animation.layer()==layer)animation.draw(device);
+    if(m_versionAnimation.layer()==layer)m_versionAnimation.draw(device);
+}
+
 void TitleScene::updateReplayBrowser(const platform::InputState &input)
 {
     // Retail ignores input for the first thirty frames after the page opens.
@@ -161,12 +181,8 @@ void TitleScene::updateReplayBrowser(const platform::InputState &input)
         const auto &slot=m_replaySlots[std::size_t(index)];
         if(slot.exists){
             m_audio.playEffect(10);
-            m_replayPath=slot.path;
             m_replayRemember=index;
-            m_replayActive=false;
-            // Retail state 3 -> 6 only fades the browser layers; it does not
-            // rebuild the title mode-1 menu because the level takes over.
-            for(auto &a:m_replayBackground)a.interrupt(1);
+            queueReplayPlayback(slot.path);
         }else{
             m_audio.playEffect(0x25);
         }
@@ -228,6 +244,7 @@ void TitleScene::drawReplayBrowser(IDirect3DDevice9 *device)
 }
 void TitleScene::returnFromHelp()
 {
+    m_replayEntrance=false;
     // retail routine restores title mode 1 and the saved main-menu selection.
     m_background[0].start(m_title,102);m_background[1].start(m_title,103);
     m_background[4].interrupt(2);
@@ -309,8 +326,17 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
     m_statusSeconds=std::max(0.0,m_statusSeconds-deltaSeconds);
     const bool confirm=platformInput.confirm;
     const bool cancel=platformInput.cancel;
+    bool fadeReplayEntrance=false;
     if(m_menuDelay>0&&--m_menuDelay==0)select(m_selected);
-    if(m_replayActive) {
+    if(m_replayStartDelay>0) {
+        --m_replayStartDelay;
+        constexpr int playbackLeadTicks=30;
+        if(m_replayStartDelay==playbackLeadTicks){
+            m_replayPath.swap(m_pendingReplayPath);
+            m_replayEntrance=true;
+        }
+        fadeReplayEntrance=m_replayStartDelay==0;
+    } else if(m_replayActive) {
         updateReplayBrowser(platformInput);
     } else if(m_help.active()) {
         HelpInput helpInput;
@@ -350,7 +376,7 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
         updateOption(optionInput);
     } else {
         updateHelp({}); // Retire Help panels while the title fades back in.
-        if(m_active&&!m_inMissionSelect&&m_menuDelay==0) {
+        if(m_active&&!m_inMissionSelect&&!m_replayEntrance&&m_menuDelay==0) {
             const bool up=platformInput.upHeld;
             const bool down=platformInput.downHeld;
             const int direction=up&&!down?-1:down&&!up?1:0;
@@ -367,7 +393,13 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
     m_versionAnimation.update();
     for(auto &a:m_particles)a.update();
     m_particles.erase(std::remove_if(m_particles.begin(),m_particles.end(),[](const auto &a){return !a.alive();}),m_particles.end());
-    if(m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
+    if((!m_replayEntrance||m_replayStartDelay>0)&&m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
+    if(fadeReplayEntrance){
+        for(auto &animation:m_replayBackground)animation.interrupt(1);
+        for(auto &animation:m_background)animation.interrupt(1);
+        for(auto &animation:m_particles)animation.interrupt(1);
+        m_versionAnimation.interrupt(1);
+    }
 }
 void TitleScene::render(IDirect3DDevice9 *device)
 {
@@ -377,9 +409,9 @@ void TitleScene::render(IDirect3DDevice9 *device)
 void TitleScene::renderLayer(IDirect3DDevice9 *device,int layer)
 {
     for(const auto &a:m_background)if(a.layer()==layer)a.draw(device);
-    if(m_replayActive){
+    if(m_replayActive||m_replayStartDelay>0){
         for(const auto &a:m_replayBackground)if(a.layer()==layer)a.draw(device);
-        if(layer==15)drawReplayBrowser(device);
+        if(layer==15&&m_replayActive)drawReplayBrowser(device);
     }
     for(const auto &a:m_menuAnimations)if(a.layer()==layer)a.draw(device);
     for(const auto &a:m_particles)if(a.layer()==layer)a.draw(device);

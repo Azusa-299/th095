@@ -405,9 +405,11 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
             for(int i=0;i<int(m_ui.size());++i)
                 if(i!=104&&i!=105)m_ui[i].interrupt(1);
             for(auto &a:m_comments)a.interrupt(1);
-            // The common tail below increments the timer once for this update;
-            // -1 makes the state-5 hold exactly 40 further ticks.
-            m_closing=true;m_ticks=-1;
+            // Retail writes state-5's timer as zero, then the common scene tail
+            // advances it once on this same update. The closing branch checks
+            // after its increment, so this preserves the original handoff at
+            // timer 40.
+            m_closing=true;m_ticks=0;
             changed=true;
         }
         if(!cheat&&input.cancel&&!changed) {
@@ -448,18 +450,14 @@ void MissionSelectScene::renderOverlay(IDirect3DDevice9 *device) const {
     // first ticks of the mission while the 104/105 backgrounds are interrupted
     // again at timer 40 and last until timer 100. The page's own ascii block is
     // printed by the select state only and must not bleed into the mission.
-    // Retail clips the surviving page container to the playfield viewport: the
-    // 384x448 field still shows the select background fading, while the level's
-    // own side panels are already visible outside it.
-    const RECT field{128,16,512,464};
-    device->SetScissorRect(&field);
-    device->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
+    // Scripts 104/105 are a 512x480 and a 128x480 pair.  Retail keeps the
+    // complete page container above the newly loaded level, so the fade also
+    // covers the two 128-pixel side gutters.
     for(int layer=0;layer<=15;++layer) {
         for(const auto &a:m_outgoing)if(a.layer()==layer)a.draw(device);
         for(const auto &a:m_ui)if(a.layer()==layer)a.draw(device);
         for(const auto &a:m_comments)if(a.layer()==layer)a.draw(device);
     }
-    device->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);
 }
 void MissionSelectScene::renderLayer(IDirect3DDevice9 *device,int layer) const {
     if(!m_loaded)return;

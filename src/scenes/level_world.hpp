@@ -4,13 +4,15 @@
 
 namespace th95::scene {
 // STD geometry, placements and camera timeline. World coordinates are never
-// inferred from atlas coordinates. Only world01's opcodes are needed by LV1.
+// inferred from atlas coordinates. The camera and render path are shared;
+// world-specific script extensions belong in this module rather than in a
+// level scene implementation.
 // Camera: op2 sets the eye point, op4/op5 set the FACING DIRECTION vector the
 // camera looks along (retail routine builds LookAtLH(eye, eye+facing, up) and the
 // frame start normalizes it), not a look-at target point.
 // Sprites: the STD record's script selects an ANM script whose opcode 67 low
-// nibble picks the render path (retail routine): 8 draws the ground as a world
-// matrix quad spanning [-150,+140]/256 * record size (unit quad in retail routine),
+// nibble picks the render path (retail routine): 8 draws a world-space quad with
+// the record dimensions and fixed-function vertex fog,
 // everything else is a screen-space billboard (retail routine -> retail routine) whose
 // on-screen size is pixels-per-world-unit (measured along the camera right
 // axis, camera struct +48) * record size / 2, centered on the projected point.

@@ -100,7 +100,7 @@ private:
 void drawQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, float y, float w,
               float h, DWORD tint = 0xFFFFFFFF, float u0 = 0.0f, float v0 = 0.0f,
               float u1 = 1.0f, float v1 = 1.0f, bool additive = false,
-              float rotation = 0, bool opaqueTexture = false);
+              float rotation = 0, bool opaqueTexture = false, D3DTEXTUREFILTERTYPE filter = D3DTEXF_LINEAR);
 
 // Rotated quad given by its unrotated axis-aligned corners (x0,y0)-(x1,y1),
 // rotated around an arbitrary center. Splits of a large sprite share the

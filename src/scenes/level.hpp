@@ -1,7 +1,10 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <map>
+#include "fps_meter.hpp"
 #include "level_sim.hpp"
+#include "level_profile.hpp"
 #include "level_world.hpp"
 #include "../formats/replay.hpp"
 #include "../platform/audio.hpp"
@@ -20,12 +23,16 @@ public:
               const std::filesystem::path& dataDirectory={},
               const format::GameConfig* config=nullptr);
     Result update(platform::InputState input);
-    void render(IDirect3DDevice9*);
+    using EntranceLayer=std::function<void(IDirect3DDevice9*,int)>;
+    void render(IDirect3DDevice9*,const EntranceLayer& entrance={});
     bool loaded() const {return m_loaded;}
     int score() const {return m_sim.score;}
     int mission() const {return m_mission;}
     const char* bgmName() const {return m_sceneBgm;}
     bool playingReplay() const {return m_replayMode==ReplayMode::Play;}
+    const format::Replay* playback() const {return playingReplay()?&m_replay:nullptr;}
+    std::size_t replayTicksConsumed() const {return m_replayTick;}
+    bool showingReplayOutcome() const {return m_menuOpen&&m_playbackOutcome;}
     LevelSimulation& simulation(){return m_sim;}
     const LevelSimulation& simulation()const{return m_sim;}
     const format::AnmAnimation& hitpoint()const{return m_hitpoint;}
@@ -42,10 +49,17 @@ public:
     const auto& leafFades()const{return m_leafFades;}
     const auto& leafFlashes()const{return m_leafFlashes;}
     int lastMenuSound()const{return m_menuSound;}
-    void recordFrame(double seconds){if(!m_menuOpen){++m_presentedFrames;if(seconds>1.0/60)m_slowFrames+=seconds*60-1;}}
+    void recordFrame(double seconds)
+    {
+        if (m_menuOpen || !(seconds > 0.0)) return;
+        m_frameRate.addFrame(seconds);
+        ++m_presentedFrames;
+        if (seconds > 1.0 / 60) m_slowFrames += seconds * 60 - 1;
+    }
 private:
-    struct Visual {format::AnmAnimation animation;int script=-1,revision=-1;};
+    struct Visual {format::AnmAnimation animation;int script=-1;};
     void reset();
+    Result stepGameplay(const platform::InputState& input);
     // Playback retry: restart the simulation and rewind the recorded stream.
     void restartReplayPlayback();
     Result leaveResult() const {return m_replayMode==ReplayMode::Play
@@ -74,11 +88,13 @@ private:
     void drawReplaySave(IDirect3DDevice9*);
     void ascii(IDirect3DDevice9*,const char*,float,float,DWORD=0xFFFFFFFF);
     void beginPhoto();
-    void drawWorld(IDirect3DDevice9*,bool aimingEffects=false);
+    void drawWorld(IDirect3DDevice9*,bool aimingEffects=false,const EntranceLayer& entrance={});
     void drawAimOutside(IDirect3DDevice9*);
     void drawPhotos(IDirect3DDevice9*);
+    void syncCountdown(bool advanceAnimation);
+    void updatePhotoDisplay();
     void capturePhoto(IDirect3DDevice9*);
-    void renderGameplay(IDirect3DDevice9*);
+    void renderGameplay(IDirect3DDevice9*,const EntranceLayer& entrance);
     format::AnmTexture m_enemy,m_player,m_bullet,m_front,m_ascii,m_photo,m_pause;
     format::AnmTexture m_text;
     // CardInf paints the ECL spell-card name into text.anm page 0 and plays
@@ -100,20 +116,16 @@ private:
     std::array<format::AnmAnimation,2> m_failureText;
     LevelWorld m_world;
     LevelSimulation m_sim;
-    std::map<unsigned,Visual> m_enemyVisuals,m_bulletVisuals;
+    std::map<unsigned,Visual> m_enemyVisuals;
+    std::map<unsigned,format::AnmAnimation> m_itemVisuals;
     format::AnmAnimation m_playerVisual,m_intro,m_hitpoint;
     format::AnmAnimation m_deathFlash;
     std::vector<format::AnmAnimation> m_deathParticles;
     struct Effect {
         format::AnmAnimation animation;
         unsigned follow=0;
-        // bullet.anm 288 sparks created by the retail effect manager (0x407C90
-        // shutter erase and 0x4168D0 rainbow burst) are moved and freed by that
-        // manager, not by the script: their op 4 loops back forever, so the
-        // animation never reports itself dead. 0x41CE60 drifts them for sixteen
-        // ticks, then homes them into the player sprite box, where it is freed.
-        bool managed=false,dead=false;
-        float x=0,y=0,vx=0,vy=0,speed=0,age=0;
+        float x=0,y=0;
+        bool skipFirstUpdate=false;
     };
     std::vector<Effect> m_effects;
     struct EntryEffect {unsigned follow=0;format::AnmAnimation rows[2];};
@@ -179,9 +191,10 @@ private:
     // score panel of the live success page must stay hidden.
     bool m_playbackOutcome=false;
     std::vector<format::AnmAnimation> m_photoResult;
-    std::array<format::AnmAnimation,6> m_resultDigits;
+    float m_photoResultX=0,m_photoResultBottom=0;
+    bool m_photoResultOccluded=false;
     format::AnmAnimation m_cameraStatus,m_shotNotice;
-    bool m_capturePending=false,m_worldFrameReady=false,m_wasBossInFrame=false;
+    bool m_capturePending=false,m_wasBossInFrame=false;
     int m_photoSlot=10,m_resultAge=0;
     // GetRenderTargetData runs outside BeginScene, so the shutter only marks
     // the slot and the next tick copies it into Photograph::pixels.
@@ -226,12 +239,16 @@ private:
     int m_sessionHighScore=0;
     // retail routine commits the cleared record; retail routine counts every shot.
     format::ScoreProfile *m_profile=nullptr;
+    // Mission-owned data is kept in one small value object. The simulation,
+    // renderer and menu flow remain shared by every level.
+    LevelProfile m_levelProfile;
     int m_profileAttempts=0;
     bool m_profileCommitted=false;
     uint32_t m_profileTotal=0;
     int m_profileHigh=0;
     // retail routine stored 100 - a/b*100 from two counters that are reset to zero
     // on entry; the port keeps its own frame-time based figure instead.
+    FpsMeter m_frameRate;
     double m_slowFrames=0;
     unsigned m_presentedFrames=0;
     bool m_loaded=false,m_menuOpen=false;

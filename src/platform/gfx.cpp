@@ -403,7 +403,7 @@ bool Texture::fromGameTextRows(IDirect3DDevice9 *device,
 namespace {
 
 void submitQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, const Vertex *quad, bool additive,
-                bool opaqueTexture)
+                bool opaqueTexture, D3DTEXTUREFILTERTYPE filter = D3DTEXF_LINEAR)
 {
     device->SetTexture(0, texture);
     device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
@@ -425,8 +425,8 @@ void submitQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, const Vert
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
     device->SetRenderState(D3DRS_ZENABLE, FALSE);
     device->SetRenderState(D3DRS_LIGHTING, FALSE);
-    device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-    device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    device->SetSamplerState(0, D3DSAMP_MINFILTER, filter);
+    device->SetSamplerState(0, D3DSAMP_MAGFILTER, filter);
     device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex));
     device->SetTexture(0, nullptr);
 }
@@ -461,7 +461,7 @@ void drawQuadSegment(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
 
 void drawQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, float y, float w,
               float h, DWORD tint, float u0, float v0, float u1, float v1,
-              bool additive, float rotation, bool opaqueTexture)
+              bool additive, float rotation, bool opaqueTexture, D3DTEXTUREFILTERTYPE filter)
 {
     if (!device) {
         return;
@@ -483,7 +483,7 @@ void drawQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, flo
         v.y=cy+dx*s+dy*c-0.5f;
     }
 
-    submitQuad(device,texture,quad,additive,opaqueTexture);
+    submitQuad(device,texture,quad,additive,opaqueTexture,filter);
 }
 
 void drawTriangleStrip(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,

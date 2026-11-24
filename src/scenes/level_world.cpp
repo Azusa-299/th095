@@ -73,12 +73,23 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     D3DMATRIX view{};for(int i=0;i<3;++i){view.m[i][0]=x[i];view.m[i][1]=y[i];view.m[i][2]=z[i];}view._41=-dot(x,m_eye);view._42=-dot(y,m_eye);view._43=-dot(z,m_eye);view._44=1;
     D3DMATRIX projection{};const float sy=1/std::tan(m_fov/2);projection._11=sy/(384.0f/448);projection._22=sy;projection._33=1800.0f/1770;projection._34=1;projection._43=-54000.0f/1770;
     D3DVIEWPORT9 saved{};d->GetViewport(&saved);const D3DVIEWPORT9 viewport{128,16,384,448,0,1};d->SetViewport(&viewport);
+    D3DMATRIX identity{};identity._11=identity._22=identity._33=identity._44=1;
+    d->SetTransform(D3DTS_WORLD,&identity);
+    d->SetTransform(D3DTS_VIEW,&view);
+    d->SetTransform(D3DTS_PROJECTION,&projection);
+    const auto fogValue=[&](D3DRENDERSTATETYPE state,float value){DWORD bits;std::memcpy(&bits,&value,4);d->SetRenderState(state,bits);};
+    fogValue(D3DRS_FOGSTART,m_fogStart);
+    fogValue(D3DRS_FOGEND,m_fogEnd);
+    d->SetRenderState(D3DRS_FOGVERTEXMODE,D3DFOG_LINEAR);
+    d->SetRenderState(D3DRS_FOGTABLEMODE,D3DFOG_NONE);
+    d->SetRenderState(D3DRS_FOGCOLOR,0xFF000000);
     d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);d->SetRenderState(D3DRS_ZENABLE,FALSE);d->SetRenderState(D3DRS_LIGHTING,FALSE);d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
     d->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);d->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
     d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);
     d->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);
     d->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);d->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);
     struct Vertex {float x,y,z,rhw;DWORD color;float u,v;};
+    struct GroundVertex {float x,y,z;DWORD color;float u,v;};
     const auto project=[&](const Vec&p,Vertex&out)->bool{
         const float vx=p[0]*view.m[0][0]+p[1]*view.m[1][0]+p[2]*view.m[2][0]+view._41;
         const float vy=p[0]*view.m[0][1]+p[1]*view.m[1][1]+p[2]*view.m[2][1]+view._42;
@@ -107,7 +118,7 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
                           m_instances[i].position[1]+headerFloat(segment,1),
                           m_instances[i].position[2]+headerFloat(segment,2)}};
         const Vec extent{{headerFloat(segment,3),headerFloat(segment,4),headerFloat(segment,5)}};
-        const Vec offset=sub(centre,m_eye);
+        const Vec offset{{centre[0]+extent[0]*.5f-m_eye[0],centre[1]+extent[1]*.5f-m_eye[1],centre[2]+extent[2]*.5f-m_eye[2]}};
         if(dot(offset,offset)>kDrawDistanceSquared)continue;
         const float depth=dot(offset,z);
         if(depth>std::sqrt(dot(extent,extent))/2+1280.0f||depth<80.0f)continue;
@@ -120,39 +131,45 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
         const auto&r=m_model.segments[i.object].records[item.record];
         const auto*s=m_texture.sprite(int(r.type));if(!s)continue;
         const Vec center{{i.position[0]+r.x,i.position[1]+r.y,i.position[2]+r.z}};
-        const float distance=std::sqrt(dot(sub(center,m_eye),sub(center,m_eye)));
-        if(distance>=m_fogEnd)continue;
-        const unsigned shade=unsigned(255*(1-std::clamp((distance-m_fogStart)/(m_fogEnd-m_fogStart),0.0f,1.0f)));
-        DWORD color=0;
-        for(int shift=0;shift<32;shift+=8)color|=std::min<DWORD>(255,shade*((modulation>>shift)&255)/128)<<shift;
+        DWORD tint=0;
+        for(int shift=0;shift<32;shift+=8)tint|=std::min<DWORD>(255,255*((modulation>>shift)&255)/128)<<shift;
         const float u=s->u/m_texture.pageWidth(s->page),v=s->v/m_texture.pageHeight(s->page),du=s->w/m_texture.pageWidth(s->page),dv=s->h/m_texture.pageHeight(s->page);
         const int renderType=int(r.type)<int(m_renderType.size())?m_renderType[size_t(r.type)]:0;
-        Vertex quad[4];
+        d->SetTexture(0,m_texture.pageTexture(s->page));
         if(renderType==8){
-            // retail routine unit quad spans [-150,+140], scaled by record/256 in
-            // the ground world matrix (retail routine).
-            const float sx=r.width/256,sz=r.height/256;
-            const float left=center[0]-150*sx,right=center[0]+140*sx,top=center[1]+140*sz,bottom=center[1]-150*sz;
-            if(!project({{left,top,center[2]}},quad[0])||!project({{right,top,center[2]}},quad[1])||
-               !project({{left,bottom,center[2]}},quad[2])||!project({{right,bottom,center[2]}},quad[3]))continue;
+            const float left=center[0]-r.width*.5f,right=center[0]+r.width*.5f;
+            const float nearEdge=center[1]-r.height*.5f,farEdge=center[1]+r.height*.5f;
+            const GroundVertex quad[]={{left,nearEdge,center[2],tint,u,v},{right,nearEdge,center[2],tint,u+du,v},
+                                       {left,farEdge,center[2],tint,u,v+dv},{right,farEdge,center[2],tint,u+du,v+dv}};
+            d->SetRenderState(D3DRS_FOGENABLE,TRUE);
+            d->SetFVF(D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX1);
+            d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(GroundVertex));
         }else{
             // Billboard (retail routines): screen size is the projected
             // length of one world unit along the camera right axis times
             // record size / 2, centered on the projected record position.
             Vertex c0,c1;
-            if(!project(center,c0)||!project({{center[0]+x[0],center[1]+x[1],center[2]+x[2]}},c1))continue;
+            if(!project(center,c0)||c0.z<0||c0.z>1||!project({{center[0]+x[0],center[1]+x[1],center[2]+x[2]}},c1))continue;
+            const Vec offset=sub(center,m_eye);
+            const float distance=std::sqrt(dot(offset,offset));
+            if(distance>=m_fogEnd)continue;
+            const float fog=std::clamp((distance-m_fogStart)/(m_fogEnd-m_fogStart),0.0f,1.0f);
+            DWORD color=0;
+            for(int shift=0;shift<32;shift+=8){
+                const DWORD channel=(tint>>shift)&255;
+                color|=(shift==24?DWORD(float(channel)*(1-fog)):channel-DWORD(float(channel)*fog))<<shift;
+            }
             const float dx=c1.x-c0.x,dy=c1.y-c0.y,dz=c1.z-c0.z;
             const float unit=std::sqrt(dx*dx+dy*dy+dz*dz);
             const float hw=unit*r.width/4,hh=unit*r.height/4;
-            quad[0]={c0.x-hw,c0.y-hh,c0.z,c0.rhw,0,0,0};
-            quad[1]={c0.x+hw,c0.y-hh,c0.z,c0.rhw,0,0,0};
-            quad[2]={c0.x-hw,c0.y+hh,c0.z,c0.rhw,0,0,0};
-            quad[3]={c0.x+hw,c0.y+hh,c0.z,c0.rhw,0,0,0};
+            const Vertex quad[]={{c0.x-hw,c0.y-hh,c0.z,1,color,u,v},{c0.x+hw,c0.y-hh,c0.z,1,color,u+du,v},
+                                 {c0.x-hw,c0.y+hh,c0.z,1,color,u,v+dv},{c0.x+hw,c0.y+hh,c0.z,1,color,u+du,v+dv}};
+            d->SetRenderState(D3DRS_FOGENABLE,FALSE);
+            d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
+            d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex));
         }
-        const float us[]={u,u+du,u,u+du},vs[]={v,v,v+dv,v+dv};
-        for(int k=0;k<4;++k){quad[k].color=color;quad[k].u=us[k];quad[k].v=vs[k];}
-        d->SetTexture(0,m_texture.pageTexture(s->page));d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex));
     }
+    d->SetRenderState(D3DRS_FOGENABLE,FALSE);
     d->SetTexture(0,nullptr);d->SetViewport(&saved);
 }
 }
