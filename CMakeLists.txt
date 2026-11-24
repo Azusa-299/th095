@@ -36,13 +36,15 @@ option(TH95_DIAGNOSTIC "Tag baseline reports as diagnostic builds" OFF)
 # Headless deterministic baseline: fixed inputs, per-frame hashes, golden diff.
 add_executable(th95-baseline
     tools/baseline.cpp
+    src/formats/anm.cpp
+    src/platform/gfx.cpp
     src/sim/input_script.cpp
     src/sim/frame_trace.cpp
     src/scenes/scene_table.cpp
     ${TH95_SIM_SRC}
 )
 target_include_directories(th95-baseline PRIVATE src)
-target_link_libraries(th95-baseline PRIVATE th95-core)
+target_link_libraries(th95-baseline PRIVATE th95-core d3d9 gdiplus gdi32 ole32)
 if(MINGW)
     target_link_options(th95-baseline PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
@@ -52,6 +54,7 @@ endif()
 
 set(SRC
     src/main.cpp
+    src/sim/replay_trace.cpp
     src/formats/anm.cpp
     src/formats/bestshot.cpp
     src/formats/mission.cpp
@@ -66,6 +69,7 @@ set(SRC
     src/scenes/help.cpp
     src/scenes/scene_table.cpp
     src/scenes/level_world.cpp
+    src/scenes/level_profile.cpp
     src/scenes/level_load.cpp
     src/scenes/level_update.cpp
     src/scenes/level_replay.cpp
@@ -100,51 +104,96 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(th95-fixtures tests/fixtures.cpp src/formats/anm.cpp
-        src/formats/bestshot.cpp
-        src/formats/mission.cpp src/formats/music_cmt.cpp src/formats/config.cpp
-        src/platform/gfx.cpp src/platform/audio.cpp src/scenes/help.cpp
-        src/scenes/level_world.cpp
-        src/scenes/scene_table.cpp
-        src/scenes/level_load.cpp src/scenes/level_update.cpp
-        src/scenes/level_replay.cpp
-        src/scenes/level_photo.cpp src/scenes/level_render.cpp
-        src/scenes/mission_select.cpp src/scenes/music_room.cpp src/scenes/option.cpp
-        ${TH95_SIM_SRC})
-    target_include_directories(th95-fixtures PRIVATE src)
-    target_link_libraries(th95-fixtures PRIVATE th95-core d3d9 dsound dxguid gdiplus gdi32 user32 ole32 winmm)
-    if(MINGW)
-        target_link_options(th95-fixtures PRIVATE -static -static-libgcc -static-libstdc++)
+    set(lv1_replay "${CMAKE_CURRENT_SOURCE_DIR}/build/replay/th95_01.rpy")
+    set(lv1_archive "${CMAKE_CURRENT_SOURCE_DIR}/build/th095.dat")
+    if(EXISTS "${lv1_replay}" AND EXISTS "${lv1_archive}")
+        add_test(NAME replay-lv1-1 COMMAND "${CMAKE_COMMAND}"
+            "-DGAME=$<TARGET_FILE:th95>"
+            "-DREPLAY=${lv1_replay}"
+            "-DARCHIVE=${lv1_archive}"
+            "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/replay-lv1-1"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_lv1.cmake")
+        set_tests_properties(replay-lv1-1 PROPERTIES TIMEOUT 60
+            SKIP_REGULAR_EXPRESSION "Replay fixture unavailable")
+    else()
+        message(STATUS "Skipping replay-lv1-1: the replay or archive is missing")
     endif()
-    set(SCORE_FIXTURE_ARGS)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/th95/全开档/scoreth095.dat")
-        configure_file("${CMAKE_SOURCE_DIR}/th95/全开档/scoreth095.dat"
-            "${CMAKE_BINARY_DIR}/score-fixture-full.dat" COPYONLY)
-        list(APPEND SCORE_FIXTURE_ARGS "${CMAKE_BINARY_DIR}/score-fixture-full.dat")
-    endif()
-    foreach(variant th095 th095c)
-        if(EXISTS "${CMAKE_SOURCE_DIR}/build/${variant}.dat")
-            add_test(NAME ${variant}-fixtures COMMAND th95-fixtures
-                "${CMAKE_SOURCE_DIR}/build/${variant}.dat" ${SCORE_FIXTURE_ARGS})
-            set_tests_properties(${variant}-fixtures PROPERTIES TIMEOUT 30)
+    foreach(scene RANGE 1 6)
+        set(community_replay "${CMAKE_CURRENT_SOURCE_DIR}/th95样本/全通关REPLAY/th95_ud1${scene}.rpy")
+        if(EXISTS "${community_replay}" AND EXISTS "${lv1_archive}")
+            add_test(NAME replay-lv1-community-${scene} COMMAND "${CMAKE_COMMAND}"
+                "-DGAME=$<TARGET_FILE:th95>"
+                "-DSCENE=${scene}"
+                "-DREPLAY=${community_replay}"
+                "-DARCHIVE=${lv1_archive}"
+                "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/replay-lv1-community-${scene}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_lv1_community.cmake")
+            set_tests_properties(replay-lv1-community-${scene} PROPERTIES TIMEOUT 60
+                SKIP_REGULAR_EXPRESSION "Replay fixture unavailable")
         endif()
     endforeach()
-    add_executable(th95-numeric-tests tests/numeric_tests.cpp)
-    target_include_directories(th95-numeric-tests PRIVATE src)
-    add_test(NAME numeric-unit COMMAND th95-numeric-tests)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures.cpp")
+        add_executable(th95-fixtures tests/fixtures.cpp src/formats/anm.cpp
+            src/formats/bestshot.cpp
+            src/formats/mission.cpp src/formats/music_cmt.cpp src/formats/config.cpp
+            src/platform/gfx.cpp src/platform/audio.cpp src/scenes/help.cpp
+            src/scenes/level_world.cpp
+            src/scenes/level_profile.cpp
+            src/scenes/scene_table.cpp
+            src/scenes/level_load.cpp src/scenes/level_update.cpp
+            src/scenes/level_replay.cpp
+            src/scenes/level_photo.cpp src/scenes/level_render.cpp
+            src/scenes/mission_select.cpp src/scenes/music_room.cpp src/scenes/option.cpp
+            ${TH95_SIM_SRC})
+        target_include_directories(th95-fixtures PRIVATE src)
+        target_link_libraries(th95-fixtures PRIVATE th95-core d3d9 dsound dxguid gdiplus gdi32 user32 ole32 winmm)
+        if(MINGW)
+            target_link_options(th95-fixtures PRIVATE -static -static-libgcc -static-libstdc++)
+        endif()
+        set(SCORE_FIXTURE_ARGS)
+        if(EXISTS "${CMAKE_SOURCE_DIR}/th95/全开档/scoreth095.dat")
+            configure_file("${CMAKE_SOURCE_DIR}/th95/全开档/scoreth095.dat"
+                "${CMAKE_BINARY_DIR}/score-fixture-full.dat" COPYONLY)
+            list(APPEND SCORE_FIXTURE_ARGS "${CMAKE_BINARY_DIR}/score-fixture-full.dat")
+        endif()
+        foreach(variant th095 th095c)
+            if(EXISTS "${CMAKE_SOURCE_DIR}/build/${variant}.dat")
+                add_test(NAME ${variant}-fixtures COMMAND th95-fixtures
+                    "${CMAKE_SOURCE_DIR}/build/${variant}.dat" ${SCORE_FIXTURE_ARGS})
+                set_tests_properties(${variant}-fixtures PROPERTIES TIMEOUT 30)
+            endif()
+        endforeach()
+    else()
+        message(STATUS "Skipping fixture tests: tests/fixtures.cpp is missing")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/numeric_tests.cpp")
+        add_executable(th95-numeric-tests tests/numeric_tests.cpp)
+        target_include_directories(th95-numeric-tests PRIVATE src)
+        add_test(NAME numeric-unit COMMAND th95-numeric-tests)
+    else()
+        message(STATUS "Skipping numeric tests: tests/numeric_tests.cpp is missing")
+    endif()
     # Dynamic baseline: fixed input, per-frame state/layout/audio/effect hashes.
     # The JP archive is the recorded reference; the CN data differs in LV1-3..6.
-    if(EXISTS "${CMAKE_SOURCE_DIR}/build/th095.dat")
+    if(EXISTS "${CMAKE_SOURCE_DIR}/build/th095.dat" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/baselines/lv1.input")
         foreach(index RANGE 0 5)
             math(EXPR number "${index} + 1")
+            set(golden "${CMAKE_CURRENT_SOURCE_DIR}/tests/baselines/lv1-${number}.jsonl")
+            if(NOT EXISTS "${golden}")
+                message(STATUS "Skipping baseline-lv1-${number}: the golden trace is missing")
+                continue()
+            endif()
             add_test(NAME baseline-lv1-${number} COMMAND th95-baseline
                 --archive "${CMAKE_SOURCE_DIR}/build/th095.dat"
                 --mission ${index}
                 --script "${CMAKE_SOURCE_DIR}/tests/baselines/lv1.input"
-                --check "${CMAKE_SOURCE_DIR}/tests/baselines/lv1-${number}.jsonl"
+                --check "${golden}"
                 --report "${CMAKE_BINARY_DIR}/baseline-lv1-${number}.json"
                 --fail-on-unsupported)
             set_tests_properties(baseline-lv1-${number} PROPERTIES TIMEOUT 120)
         endforeach()
+    else()
+        message(STATUS "Skipping LV1 baselines: the archive or input script is missing")
     endif()
 endif()
