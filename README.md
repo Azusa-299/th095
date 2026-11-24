@@ -2,14 +2,13 @@
 
 当前处于测试还原阶段
 
-C++17 / Win32 / Direct3D 9 的原生移植：按原版 `th095.exe` 的地址逐函数转写，直接读取原版 DAT，不修改或重新打包原版资源。当前已接入启动、标题、Help、Mission Select、Music Room、Option、只读成绩和六个 LV1 场景的照片、弹幕、碰撞、退场及结算画面。
+C++17 / Win32 / Direct3D 9 的原生移植：以原版 `th095.exe` 的运行行为为准，直接读取原版 DAT，不修改或重新打包原版资源。当前已接入启动、标题、Help、Mission Select、Music Room、Option、成绩与录像，以及六个 LV1 场景的照片、弹幕、碰撞、退场及结算画面。
 
 ## 未完成
 
 - [] lv2 场景的照片、弹幕、碰撞、退场及结算画面等等问题修复
 - [] lv2 以及后续 lv 关卡实现
-- [] 录像功能与原版样本同rpy实际比对未同步
-- [] 播放录像丢失入场动画背景
+- [ ] LV1 录像画面的逐像素对照，含入场、瞄准、照片和结算
 - [] option 以及及其窗口功能未完全审计
 - [] 进入scene是入场动画背景有异常
 - [] 敌人行为，弹幕，某些贴图效果未审计
@@ -57,7 +56,7 @@ Mission Select 读取主 DAT 同目录的 `scoreth095.dat`，缺失时使用空�
 | Music Room | ↑/↓ 选曲环绕，Z/Enter 切歌，X/Esc 返回标题 |
 | Option | ↑/↓ 选七行（不连发），←/→ 调显示模式/BGM/SE 音量，仅「終了」行的 Z 或 X 返回 |
 
-Game Start 进入 Mission Select，已接入原始任务行、说明、角色、评语、等级开放条件和记录数字。Music Room 与 Option 已按原版状态机接入；六个 LV1 场景可运行照片、弹幕、碰撞、退场和结果流程；其他任务与 Replay 仍未实现。原版同输入逐帧与音频采样对照仍待完成。
+Game Start 进入 Mission Select，已接入原始任务行、说明、角色、评语、等级开放条件和记录数字。Music Room 与 Option 已按原版状态机接入；六个 LV1 场景可运行照片、弹幕、碰撞、退场和结果流程。Replay 已支持 LV1，后续关卡不在当前对齐范围。完整逐帧与音频对照仍待完成。
 
 ## 构建与验证
 
@@ -87,6 +86,18 @@ python tools\anm_inspect.py build\audit-fixed\title.anm --scripts 145,146
 ```
 
 CTest 在配置时发现 `build/th095.dat` / `build/th095c.dat` 才添加相应原始资源测试。资源文件不随源码分发。
+
+`--replay-trace` 通过游戏的关卡加载和回放更新路径输出 JSONL。每行 `tick` 记录零基输入序号、输入字、随机种子、玩家与相机状态，并在对应帧附上快门或碰撞来源。末行 `summary` 记录停止原因和结算。诊断不创建窗口或音频设备，也不写成绩存档。
+
+```powershell
+.\build\th95.exe --replay-trace build\replay\th95_01.rpy build\lv1-replay.jsonl build\th095.dat
+```
+
+`replay-lv1-1` 使用当前的日版归档与 LV1-1 录像。测试通过 SHA-256 识别样本，连续运行两次并逐字节比较轨迹，同时检查快门、碰撞和结算。样本缺失或内容变化时跳过测试。运行命令为 `ctest --test-dir build -R replay-lv1-1 --output-on-failure`。
+
+该录像的原版和复刻版均在零基 tick 427 / 892 / 1597 拍摄，单张得分分别为 8840 / 10780 / 9820，完整消费 1738 个输入 tick，无碰撞，以 3/3 张、29440 分结算。六个 LV1 社区样本另有独立回归，检查快门、得分、输入消费和结果。
+
+这证明了样本的通关行为，没有证明所有状态或画面完全一致。可用 `--replay-frames <rpy> <dir> [dat]` 走标题回放入口并导出视觉检查点。采样方法、像素差异和待核对项见 [LV1-1 录像逐帧对照](docs/lv1-replay-observation.md)。
 
 本次两个归档均为 **262/262 条解码长度匹配、0 条不足**，已生成各自 CSV 内容哈希清单。长度匹配、当前解码输出哈希和标题画面检查不等同于全部资源已与原版加载器逐字节对比。fixture 测试覆盖解密边界、LZSS 截断/终止/重叠复制、标题页表、六项动画位置/中断和 3600 帧背景执行。
 
