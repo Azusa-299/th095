@@ -151,7 +151,7 @@ void buildRecord(const LevelSimulation &sim, int frame, FrameRecord &record)
     state.i32(sim.photoTargets);
     state.i32(sim.photoBullets);
     state.i32(sim.photoResultTicks);
-    state.i32(sim.flash);
+    state.i32(sim.shutterFlashTicks());
     state.flag(sim.photoSuccess);
     state.flag(sim.photoSelf);
     state.flag(sim.cleared);
@@ -171,7 +171,7 @@ void buildRecord(const LevelSimulation &sim, int frame, FrameRecord &record)
     layout.f32(sim.playerY);
     layout.i32(sim.playerAnimation);
     layout.i32(quantize(sim.charge));
-    layout.i32(sim.flash);
+    layout.i32(sim.shutterFlashTicks());
 
     for (const auto &enemy : sim.enemies()) {
         state.u32(enemy.id);
@@ -248,13 +248,13 @@ void buildRecord(const LevelSimulation &sim, int frame, FrameRecord &record)
         state.f32(bullet.vx);
         state.f32(bullet.vy);
         state.f32(bullet.extensionTime);
-        state.f32(bullet.appearance);
+        state.i32(bullet.appearing ? 1 : 0);
         state.f32(bullet.grace);
         state.i32(bullet.type);
         state.i32(bullet.color);
         state.i32(bullet.flags);
         state.i32(bullet.extension);
-        state.i32(bullet.spriteRevision);
+        state.i32(bullet.animation.spriteId());
         state.i32(bullet.sound);
         state.flag(bullet.alive);
         state.u32(static_cast<uint32_t>(bullet.active.size()));
@@ -263,7 +263,7 @@ void buildRecord(const LevelSimulation &sim, int frame, FrameRecord &record)
         layout.i32(quantize(bullet.y - sim.cameraY));
         layout.i32(bullet.type);
         layout.i32(bullet.color);
-        layout.i32(bullet.spriteRevision);
+        layout.i32(bullet.animation.spriteId());
     }
 
     for (const auto &sound : sim.sounds()) {
@@ -413,11 +413,19 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    th95::format::AnmTexture bulletAnimations, enemyAnimations;
+    if (!bulletAnimations.load(archive, "bullet.anm", nullptr) ||
+        !enemyAnimations.load(archive, scene->enemy, nullptr)) {
+        std::fprintf(stderr, "error: gameplay animations failed to load\n");
+        return 2;
+    }
     LevelSimulation simulation;
     if (!simulation.load(eclBytes, shtBytes, options.mission)) {
         std::fprintf(stderr, "error: %s failed to load\n", eclName);
         return 2;
     }
+    simulation.setBulletAnimations(bulletAnimations);
+    simulation.setEnemyEffectAnimations(enemyAnimations);
 
     std::vector<std::pair<std::string, uint64_t>> resources;
     resources.emplace_back(eclName, hashBytes(eclBytes));
