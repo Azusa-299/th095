@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 namespace th95::platform {
 
@@ -21,10 +22,17 @@ struct InputState {
     bool leftRepeat = false;
     bool rightRepeat = false;
     bool shiftHeld = false;
+    // Retail TH_BUTTON_SKIP (0x100): hold Ctrl to hide the scene-select
+    // description and photo details.
+    bool skipHeld = false;
     bool shoot = false, shootHeld = false, pause = false;
     // retail routine / retail routine toggles: S shows the last shot's rate at half size,
     // L flips the selected record's lock bit (the "L" marker on the photo).
     bool showRate = false, lockBest = false;
+    // Preserve the original held word for replay recording. In particular,
+    // Shift is 0x5 while X is 0x1, although both drive the same focus action.
+    bool rawButtonsValid = false;
+    uint16_t rawButtons = 0;
     // First pressed slot of the retail 32-button array (retail routine).
     // 32 means no button held, matching DAT_004a5894's initial value.
     int buttonIndex = 32;

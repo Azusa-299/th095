@@ -12,7 +12,7 @@ void Input::poll()
     m_state = {};
     m_state.focused = GetForegroundWindow() == GetActiveWindow();
     const int keys[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE,
-                        VK_SHIFT, 'Z', 'X', 'S', 'L',
+                        VK_SHIFT, VK_CONTROL, 'Z', 'X', 'S', 'L',
                         VK_NUMPAD8, VK_NUMPAD2, VK_NUMPAD4, VK_NUMPAD6,
                         VK_NUMPAD7, VK_NUMPAD9, VK_NUMPAD1, VK_NUMPAD3};
     bool held[256]{};
@@ -52,6 +52,22 @@ void Input::poll()
     // tests bit 0x1 for slow movement and camera charging. Keep X's menu
     // cancel edge while exposing its held gameplay action.
     m_state.shiftHeld = m_state.focused && (held[VK_SHIFT] || held['X']);
+    m_state.skipHeld = m_state.focused && held[VK_CONTROL];
+    m_state.rawButtonsValid = true;
+    if (m_state.focused) {
+        if (held[VK_SHIFT]) m_state.rawButtons |= 0x5;
+        if (held['X']) m_state.rawButtons |= 0x1;
+        if (held['Z']) m_state.rawButtons |= 0x2;
+        if (held[VK_ESCAPE]) m_state.rawButtons |= 0x8;
+        if (m_state.upHeld) m_state.rawButtons |= 0x10;
+        if (m_state.downHeld) m_state.rawButtons |= 0x20;
+        if (m_state.leftHeld) m_state.rawButtons |= 0x40;
+        if (m_state.rightHeld) m_state.rawButtons |= 0x80;
+        if (held['S']) m_state.rawButtons |= 0x400;
+        if (held[VK_RETURN]) m_state.rawButtons |= 0x1000;
+        if (held[VK_CONTROL]) m_state.rawButtons |= 0x100;
+        if (held['L']) m_state.rawButtons |= 0x8000;
+    }
     const bool heldDirections[4] = {m_state.upHeld, m_state.downHeld,
                                     m_state.leftHeld, m_state.rightHeld};
     for (int i = 0; i < 4; ++i) {
