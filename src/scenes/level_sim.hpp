@@ -11,22 +11,43 @@
 #include "../vm_diagnostics.hpp"
 
 namespace th95::scene {
+// Diagnostic switch for --replay-trace work: TH95_RNG_DEBUG=1 prints every ECL
+// random draw and enemy spawn with its tick, so a trace can be compared against
+// a retail RNG capture without a debugger on the port.
+bool debugRandomDraws();
 // TH095 enemy VM subset shared by every photo mission. Addresses in
 // docs/lv1.md refer to the JP 1.02a executable; no executable is loaded.
 class LevelSimulation {
 public:
     struct Extension {int flags=0, a=0, b=0; float x=0,y=0; int concurrent=0;};
+    // Retail keeps eight interpolator slots on every ECL context (+0xA4, 0x30
+    // bytes each). ECL 0x24 installs one for a variable and the frame tail
+    // advances every installed slot once per tick, writing the interpolated
+    // value back through the variable's lvalue.
+    struct InterpolationSlot {
+        bool active=false;
+        float timer=0;
+        int duration=0,callbackIndex=0,easing=0;
+        float parameters[4]{};
+        // Retail stores the variable id as the raw float operand (10009.0f) and
+        // resolves it as a float lvalue when the callback writes.
+        float affectedVariable=0;
+    };
     struct Thread {
         int script=-1; std::size_t pc=0; float time=0,wait=0;
+        int callback=-1;
         std::array<int,8> integers{};std::array<float,8> floats{};
         std::array<int,4> counters{},intArguments{};std::array<float,4> arguments{};
         std::array<float,4> scratch{};
-        struct Return {int script;std::size_t pc;float time;std::array<int,8> integers;std::array<float,8> floats;std::array<int,4> counters,intArguments;std::array<float,4> arguments,scratch;};
+        std::array<InterpolationSlot,8> interpolation;
+        struct Return {int script;std::size_t pc;float time;std::array<int,8> integers;std::array<float,8> floats;std::array<int,4> counters,intArguments;std::array<float,4> arguments,scratch;std::array<InterpolationSlot,8> interpolation;int callback;};
         std::vector<Return> stack;
     };
     struct Enemy {
         unsigned id=0;
+        int slot=0;
         bool alive=true,boss=false,hidden=false,collision=false,entered=false;
+        int retirePhase=0;
         // Retail enemy+11252 window: bit 0x40 is cleared by ECL 0x50 bit 0 and
         // set by 0x51 bit 0 (attack/target window; on by default like the
         // constructor sets it); bit 0x4 is the contact-collision flag; bit 0x10
@@ -37,6 +58,7 @@ public:
         bool boundsEnabled=false;
         bool boundsCheck=false;
         float x=0,y=0,vx=0,vy=0,angle=0,speed=0,angularVelocity=0,acceleration=0;
+        float worldX=0,worldY=0;
         float startX=0,startY=0,deltaX=0,deltaY=0,moveTime=0,moveDuration=0;
         float minX=-192,minY=0,maxX=192,maxY=448,shotX=0,shotY=0;
         float hitWidth=24,hitHeight=24;int moveMode=0,ease=0,animation=2,lastDirection=-1;
@@ -57,12 +79,28 @@ public:
         std::array<int,32> interrupts{};
         std::array<Extension,18> extensions{};
         Thread main;std::array<Thread,16> async;
+        // Retail keeps the enemy's own ANM objects at enemy+8 and advances them
+        // at the end of every enemy update (0x43A600), so their random
+        // instructions draw from the shared stream between the ECL draws of two
+        // enemies. ECL 0x36/0x37, 0x38 and 0x3A all write this slot array.
+        std::array<format::AnmAnimation,6> visuals;
+        std::array<int,6> visualScripts{{-1,-1,-1,-1,-1,-1}};
+        // 0x412190 stores six direction scripts; they are alternatives for the
+        // same ANM object, not six objects to advance in parallel.
+        std::array<int,6> directionScripts{{-1,-1,-1,-1,-1,-1}};
+        // ECL 0x6D registers the enemy in one of the eight boss/photo-target
+        // slots and stores the slot index at enemy+0x2be5; variable 10082/10083
+        // reads photoTargets[0].
+        int photoTargetSlot=-1;
+        std::array<unsigned,2> independentAnimations{};
     };
     struct Bullet {
         unsigned id=0;
         int slot=0;
         bool alive=true;float x=0,y=0,angle=0,speed=0,radius=4,age=0,vx=0,vy=0;
         int type=0,color=0,flags=0,extension=0;float extensionTime=0;
+        int group=0,controlFlags=2;
+        bool cancelling=false;
         int sound=24;
         bool appearing=false;
         float grace=0;
@@ -71,11 +109,25 @@ public:
         std::vector<Active> active;
         std::array<Extension,18> extensions{};
     };
+    struct Laser {
+        enum State {Active=2, Startup=3, Growing=4, Fading=5};
+        unsigned id=0;
+        float x=0,y=0,vx=0,vy=0,angle=0,length=0,width=0,speed=0;
+        float tailOffset=0,maximumLength=0,terminalDistance=0,maximumWidth=0;
+        float angularVelocity=0;
+        float timer=0;
+        int startupDuration=0,growthDuration=0,sustainDuration=0,fadeDuration=0;
+        State state=Active;
+        int type=0,color=0;
+        bool rotating=false,followPhotoTarget=false,erased=false;
+        format::AnmAnimation body,tail;
+    };
     bool load(const std::vector<uint8_t>& ecl,const std::vector<uint8_t>& sht,int mission);
     void update(const platform::InputState& input);
     void restart();
     // A replay restores the recorded RNG seed before its first input tick.
     uint16_t seed() const{return uint16_t(m_seed);}
+    float playerSpeedScale() const{return m_playerSpeedScale;}
     void setSeed(uint16_t seed){m_seed=seed;}
     void setBulletAnimations(const format::AnmTexture &animations){m_bulletAnimations=&animations;}
     void setEnemyEffectAnimations(const format::AnmTexture &animations){m_enemyEffectAnimations=&animations;}
@@ -85,7 +137,10 @@ public:
     float nextUnit(){return unit();}
     float nextSignedUnit(){return unit()*2.0f-1.0f;}
     const std::deque<Enemy>& enemies() const{return m_enemies;}
-    const std::vector<Bullet>& bullets() const{return m_bullets;}
+    const std::deque<Bullet>& bullets() const{return m_bullets;}
+    const std::vector<Laser>& lasers() const{return m_lasers;}
+    struct IndependentAnimation {unsigned id=0;format::AnmAnimation animation;};
+    const auto& independentAnimations() const{return m_independentAnimations;}
     struct ChargeItem {
         unsigned id=0,color=0;
         float x=0,y=0,vx=0,vy=0,age=0,speed=0;
@@ -96,10 +151,14 @@ public:
     float displayedRemaining=0;
     int frames=0,playerAnimation=0,playerAimSprite=24,cameraState=0,photos=0,attempts=0,requiredPhotos=0;
     int score=0,highScore=0,lastPhotoScore=0;
+    int calculatedPhotoScore=0;
     int photoTargets=0,photoBullets=0,photoResultTicks=0;
     bool photoSuccess=false,photoSelf=false;
     float photoDistanceMultiplier=1.2f;
     bool targetInFrame() const;
+    // photoTargets[slot] resolved to the live enemy registered there by ECL
+    // 0x6D. Retail's trace field and variables 10082/10083 both read slot 0.
+    const Enemy* photoTarget(int slot) const;
     int shutterFlashTicks() const {return m_flashTicks;}
     unsigned shutterFlashAlpha() const {
         return m_flashTicks>0?192u-(kShutterFlashDuration-m_flashTicks)*192u/kShutterFlashDuration:0u;
@@ -116,7 +175,7 @@ public:
     // bullet.anm death burst exactly once, even after the simulation enters
     // the outcome state.
     unsigned collisionEvent=0;
-    enum class CollisionKind {None,Bullet,Enemy};
+    enum class CollisionKind {None,Bullet,Enemy,Laser};
     struct CollisionSource {
         CollisionKind kind=CollisionKind::None;
         unsigned id=0;
@@ -128,6 +187,8 @@ public:
     // count an automatic shutter as an attempt).
     unsigned shutterEvent=0;
     float collisionX=0,collisionY=0;
+    uint16_t collisionSeed=1;
+    float collisionAnimationScale=1;
     // ECL opcode 104 stores the declared spell-card name as a 48-byte CP932
     // string XOR 0xAA (retail routine). The scene paints it through text.anm
     // script 30 (CardInf). spellEvent changes on declare and on clear so the
@@ -154,6 +215,7 @@ public:
         bool shutterBurst=false;
     };
     const auto& effects()const{return m_effects;}
+    int bulletCount() const {return m_bulletCount;}
     unsigned emitted=0,executed=0;
     unsigned volleyEvent=0;
     float volleyX=0,volleyY=0;
@@ -165,20 +227,35 @@ public:
     float scoreMultiplier=1;
     bool invulnerable=false; // Diagnostic fixture only; never enabled by normal gameplay.
 private:
+    static float normalizeAngle(float angle);
     float variable(Enemy&,Thread&,int id);
     void assign(Enemy&,Thread&,int id,float value,bool integer);
     void run(Enemy&,Thread&);
+    void advanceInterpolation(Enemy&,Thread&);
+    void runCallback(Enemy&,Thread&,int callback);
     void move(Enemy&);
+    void prepareEnemyMovement(Enemy&);
+    void advanceEnemyAnimation(Enemy&);
+    void setEnemyScript(Enemy&,int slot,int script);
     void advanceEnemyPolarVelocity(Enemy&);
     void emit(Enemy&,Thread&,const format::EclCommand&);
+    struct BulletPattern {
+        float x=0,y=0,angle=0,spread=0,speed=0,speed2=0;
+        int type=0,color=0,count=0,layers=0,mode=0,flags=0,extension=0;
+        int shotSound=0,transformSound=-1;
+        std::array<Extension,18> extensions{};
+    };
+    void emitPattern(const BulletPattern&);
     void spawn(int script,float x,float y,const Thread* parent=nullptr);
     void photograph();
     void runShutterErase();
     void advanceShutterErase();
+    void spawnChargeItem(float x,float y,unsigned color);
     void advanceChargeItems();
     void advancePhotoResult();
     void advancePlayerAndCamera(const platform::InputState &input);
     void advanceActivePlayer(float dx, float dy, bool shooting);
+    void quantizePlayerPosition();
     void advanceCameraCharge(bool shooting, bool shootPressed);
     void advanceWorld();
     void updateAimPose();
@@ -186,21 +263,43 @@ private:
     void startBulletTransform(Bullet &bullet);
     float bulletSpriteWidth(const Bullet &bullet) const;
     void advanceBulletsAndCollisions(bool shutterFrozen);
+    void spawnStraightLaser(Enemy&,Thread&,const format::EclCommand&,bool aimed);
+    void spawnRotatingLaser(Enemy&,Thread&,const format::EclCommand&);
+    void advanceLasers();
+    int laserPhotoCount() const;
+    void eraseLasers();
+    bool laserHitsPlayer(const Laser&) const;
     void finishTick();
     void tickBullet(Bullet&);
+    void hitPlayer(const CollisionSource&);
     int allocateBulletSlot();
     void deactivateBullet(Bullet &bullet);
     void clearBullets();
+    void cancelBullets();
+    void cancelLasers();
     void sound(int id,float x=0,bool stop=false);
     void advanceActors();
     void recordFault(vm::Fault kind,uint16_t opcode=0,uint32_t offset=0,int detail=0);
     uint32_t random();float unit();
+    // Last executed ECL command, for the TH95_RNG_DEBUG draw trace.
+    int m_debugOpcode=0;uint32_t m_debugOffset=0;
     format::EclFile m_ecl;
     std::deque<Enemy> m_enemies;
+    std::array<Enemy*,128> m_enemyBySlot{};
+    // photoTargets[8]: boss slots registered by ECL 0x6D, in spawn order. The
+    // entries hold enemy ids because the deque can reallocate.
+    std::array<unsigned,8> m_photoTargets{};
     static constexpr int kBulletSlots = 1600;
     std::bitset<kBulletSlots> m_occupiedBulletSlots;
     int m_nextBulletSlot = 0;
-    std::vector<Bullet> m_bullets;
+    int m_bulletCount = 0;
+    // Stable objects permit extension 0x400000 to append children while a
+    // parent is updating. The retail manager visits physical slots, including
+    // newly occupied later slots, rather than insertion order.
+    std::deque<Bullet> m_bullets;
+    std::array<Bullet*,kBulletSlots> m_bulletBySlot{};
+    std::vector<Laser> m_lasers;
+    std::deque<IndependentAnimation> m_independentAnimations;
     std::array<ChargeItem,150> m_chargeItems{};
     std::vector<SoundEvent> m_sounds;
     std::vector<EffectEvent> m_effects;
@@ -212,7 +311,8 @@ private:
     const format::AnmTexture* m_bulletAnimations=nullptr;
     bool m_erasing=false;
     bool m_successResultReady=false;
-    std::vector<EffectEvent> m_pendingShutterBursts;
+    struct PendingBurst {EffectEvent event; float clock=2;};
+    std::vector<PendingBurst> m_pendingShutterBursts;
     int m_eraseTicks=0;
     static constexpr int kShutterFlashDuration=15;
     int m_flashTicks=0;
@@ -226,6 +326,7 @@ private:
     // (0x42F190 multiplies by player+10776; the memory trace shows the player
     // pinned from the shutter until the frame-35 leaf event).
     int m_shutterHold=0;
+    float m_playerSpeedScale=1;
     float m_fast=5,m_slow=2.3f,m_fastDiagonal=2.8284271f,m_slowDiagonal=1.4142135f;
     float m_hit=1,m_graze=1.4f,m_itemReach=12;
     int m_chargeHeld=0,m_shiftReleased=0,m_previousHorizontal=0,m_mission=0;

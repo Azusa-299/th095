@@ -27,25 +27,31 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects,const EntranceL
     }
     m_world.draw(d,background);
     const RECT field{128,16,512,464};d->SetScissorRect(&field);d->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE);
-    if(aimingEffects){drawAimOutside(d);d->SetScissorRect(&field);}
     for(int layer=0;layer<=6;++layer){
         if(entrance)entrance(d,layer);
-        // The declaration backdrop is two field-sized quads. Row 1 is the base
-        // plate (enm1 page 1 is solid black, enm2 page 1 a near-black brown) and
-        // is drawn opaque so it masks the 3D field; row 0 adds the card's colour
-        // camo with the sprite alpha on top. Blending row 0 through its own page
-        // alpha over that black base reproduces the retail field tone, while
-        // drawing it opaque washed the field out to the raw texture colour.
-        // Both rows are older than any bullet of the same layer (retail draws a
-        // layer in insertion order), so they must come first: drawing them after
-        // the bullets hid every layer-0 bullet behind the card backdrop.
+        // 0x404A30 creates script 0 then script 1 as independent ANMs. Their
+        // insertion order and both texture alpha channels matter: LV4 blends
+        // two differently scrolling views of the same patterned page.
         if(layer==0)for(const auto&e:m_entryEffects){
-            if(e.rows[1].alive())e.rows[1].drawOpaque(d,objects);
-            if(e.rows[0].alive())e.rows[0].draw(d,objects);
+            if(e.rows[0].alive())e.rows[0].drawLegacyRaster(d);
+            if(e.rows[1].alive())e.rows[1].drawLegacyRaster(d);
         }
-        if(layer==3)for(const auto&e:m_sim.enemies())if(!e.hidden){const auto i=m_enemyVisuals.find(e.id);if(i!=m_enemyVisuals.end())i->second.animation.drawLegacyRaster(d);}
+        // Retail's depth mask protects the frame before later world layers
+        // are drawn. With scissors, composite the outside filter after the
+        // declaration backdrops, so those backdrops cannot paint over it.
+        if(layer==0&&aimingEffects){drawAimOutside(d);d->SetScissorRect(&field);}
+        // The player's retail draw task is priority 11, before enemies and
+        // bullets. Drawing it after the bullets made Aya cover her own shot.
+        if(layer==3&&!m_sim.dead)m_playerVisual.drawLegacyRaster(d);
+        if(layer==3)for(const auto&e:m_sim.enemies())if(!e.hidden)
+            for(const auto&visual:e.visuals)if(visual.alive())visual.drawLegacyRaster(d);
+        for(const auto&e:m_sim.independentAnimations())
+            if(e.animation.layer()==layer)e.animation.drawLegacyRaster(d);
         for(const auto&b:m_sim.bullets())if(bulletLayers[std::clamp(b.type,0,23)]==layer)b.animation.drawLegacyRaster(d);
-        if(layer==4&&!m_sim.dead)m_playerVisual.drawLegacyRaster(d);
+        for(const auto&laser:m_sim.lasers())if(laser.body.layer()==layer){
+            laser.body.drawLegacyRaster(d);
+            if(laser.tailOffset==0.0f)laser.tail.drawLegacyRaster(d);
+        }
         if(layer==6){
             m_hitpoint.draw(d,objects);
             // Retail registers the ascii brush before the text strip, so it
@@ -87,8 +93,9 @@ void LevelScene::renderGameplay(IDirect3DDevice9*d,const EntranceLayer& entrance
     if(m_sim.cameraState==0||m_sim.cameraState==3)m_cameraStatus.draw(d);
     for(const auto&a:m_percent)a.draw(d);
     if(m_sim.cameraState==1)for(const auto&a:m_aim)a.drawLegacyRaster(d);
-    if(entrance)entrance(d,7);
+    // Retail restores the full-window viewport before the layer-7 callback.
     d->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);
+    if(entrance)entrance(d,7);
     for(const auto&a:m_borders)a.draw(d);
     // front.anm script 12 markers sit on layer 8, i.e. over the layer-7 border
     // plate; they stay outside the field scissor because they live in the

@@ -90,7 +90,7 @@ void LevelScene::reset(){
     // it here lets every shared HUD/effect path use the correct contract from
     // frame zero, including future levels with different photo requirements.
     m_sim.requiredPhotos=m_levelProfile.requiredPhotos;
-    m_sim.highScore=m_sessionHighScore;m_world.restart();m_enemyVisuals.clear();m_playerScript=-1;m_timerColor=0;m_menuOpen=false;m_menuKind=MenuKind::None;m_menuSelection=0;m_menuTicks=0;m_menuCount=0;m_menuOptionBase=0;m_menuOptionCount=0;m_oldCameraState=0;m_photoResult.clear();m_playbackOutcome=false;m_menuAction=MenuAction::None;m_menuExitTicks=0;m_bestOverwriteTicks=0;
+    m_sim.highScore=m_sessionHighScore;m_world.restart();m_playerScript=-1;m_timerColor=0;m_menuOpen=false;m_menuKind=MenuKind::None;m_menuSelection=0;m_menuTicks=0;m_menuCount=0;m_menuOptionBase=0;m_menuOptionCount=0;m_oldCameraState=0;m_photoResult.clear();m_playbackOutcome=false;m_menuAction=MenuAction::None;m_menuExitTicks=0;m_bestOverwriteTicks=0;
     // A retail retry reconstructs the level object, so the replay-name edit
     // state (buffer, length, cursor) starts fresh rather than leaking from the
     // previous attempt.

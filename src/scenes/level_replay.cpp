@@ -25,6 +25,7 @@ constexpr uint16_t kShowRate = 0x400, kLockBest = 0x8000;
 
 uint16_t heldMask(const platform::InputState &input)
 {
+    if (input.rawButtonsValid) return input.rawButtons;
     uint16_t mask = 0;
     if (input.upHeld || input.up || input.upRepeat) mask |= kUp;
     if (input.downHeld || input.down || input.downRepeat) mask |= kDown;
@@ -92,8 +93,9 @@ void LevelScene::captureReplayTick(const platform::InputState &input)
         const double fps = measured > 0.0 ? measured : 60.0;
         m_replay.trailer.push_back(uint8_t(std::lround(std::min(fps, 255.0))));
     }
-    const uint16_t pressed = uint16_t((held & ~m_replayHeld & ~kShoot) |
-                                      (input.shoot ? kShoot : 0));
+    const uint16_t pressed = input.rawButtonsValid
+        ? uint16_t(held & ~m_replayHeld)
+        : uint16_t((held & ~m_replayHeld & ~kShoot) | (input.shoot ? kShoot : 0));
     const uint16_t released = uint16_t(m_replayHeld & ~held);
     const std::size_t at = m_replay.input.size();
     m_replay.input.resize(at + 6);
@@ -157,9 +159,8 @@ void LevelScene::rebuildNumberedSlots()
 
 void LevelScene::openReplaySaveList()
 {
-    // Retail state 5/4 stamps the header before opening state 13; the list
-    // then shows the freshly recorded slot as empty until it is written.
-    stampReplayResult();
+    // The result page already stamped its header (0x4288B0/0x428E90).
+    // Opening or reopening state 13 must preserve the result's timestamp.
     rebuildNumberedSlots();
     m_replaySelection = 0;
     m_menuKind = MenuKind::ReplayList;

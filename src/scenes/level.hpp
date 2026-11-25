@@ -23,6 +23,8 @@ public:
               const std::filesystem::path& dataDirectory={},
               const format::GameConfig* config=nullptr);
     Result update(platform::InputState input);
+    // Animate the loaded scene behind the closing mission page before gameplay starts.
+    void advanceEntrance();
     using EntranceLayer=std::function<void(IDirect3DDevice9*,int)>;
     void render(IDirect3DDevice9*,const EntranceLayer& entrance={});
     bool loaded() const {return m_loaded;}
@@ -31,6 +33,7 @@ public:
     const char* bgmName() const {return m_sceneBgm;}
     bool playingReplay() const {return m_replayMode==ReplayMode::Play;}
     const format::Replay* playback() const {return playingReplay()?&m_replay:nullptr;}
+    const format::Replay* recording() const {return m_replayMode==ReplayMode::Record?&m_replay:nullptr;}
     std::size_t replayTicksConsumed() const {return m_replayTick;}
     bool showingReplayOutcome() const {return m_menuOpen&&m_playbackOutcome;}
     LevelSimulation& simulation(){return m_sim;}
@@ -57,14 +60,13 @@ public:
         if (seconds > 1.0 / 60) m_slowFrames += seconds * 60 - 1;
     }
 private:
-    struct Visual {format::AnmAnimation animation;int script=-1;};
     void reset();
     Result stepGameplay(const platform::InputState& input);
     // Playback retry: restart the simulation and rewind the recorded stream.
     void restartReplayPlayback();
     Result leaveResult() const {return m_replayMode==ReplayMode::Play
         ?Result::ReturnToTitle:Result::ReturnToMissionSelect;}
-    void syncVisuals();
+    void syncVisuals(float independentScale=1.0f);
     void openMenu(bool failed);
     void openOutcome(bool success);
     // Retail closes every level menu through a state that waits eight ticks
@@ -91,7 +93,7 @@ private:
     void drawWorld(IDirect3DDevice9*,bool aimingEffects=false,const EntranceLayer& entrance={});
     void drawAimOutside(IDirect3DDevice9*);
     void drawPhotos(IDirect3DDevice9*);
-    void syncCountdown(bool advanceAnimation);
+    void syncCountdown(bool advanceAnimation,float scale=1.0f);
     void updatePhotoDisplay();
     void capturePhoto(IDirect3DDevice9*);
     void renderGameplay(IDirect3DDevice9*,const EntranceLayer& entrance);
@@ -116,7 +118,6 @@ private:
     std::array<format::AnmAnimation,2> m_failureText;
     LevelWorld m_world;
     LevelSimulation m_sim;
-    std::map<unsigned,Visual> m_enemyVisuals;
     std::map<unsigned,format::AnmAnimation> m_itemVisuals;
     format::AnmAnimation m_playerVisual,m_intro,m_hitpoint;
     format::AnmAnimation m_deathFlash;

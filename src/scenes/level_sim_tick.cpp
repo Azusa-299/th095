@@ -3,6 +3,7 @@
 #include "../numeric/numeric.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace th95::scene {
 namespace num = th95::numeric;
@@ -30,19 +31,32 @@ void LevelSimulation::update(const platform::InputState &input)
     }
     if (paused || fault) return;
     displayedRemaining = remaining;
-    if (dead) {
-        if (failureAge < 30) {
-            failureAge = num::add(failureAge, 1.0f);
-            advanceActors();
-        }
-        return;
-    }
+    if (dead && failureAge >= 30) return;
 
     advanceShutterErase();
     advancePhotoResult();
     if (m_successResultReady) return;
     if (m_erasing && m_eraseTicks == 4) m_flashTicks = kShutterFlashDuration;
-    advancePlayerAndCamera(input);
+    // Independent ANMs run at priority 9, before player (10), ECL (12) and
+    // bullets (14); objects created by ECL first update on the following tick.
+    // Photo-manager case 0x23 (0x42AD60, priority 8) clears the freeze flag
+    // before this task on the last held frame. The player has not advanced
+    // its camera clock from 36 to 37 yet; ECL sees that advance later below.
+    const bool animationsFrozen = shutterFrozen() && m_cameraClock < 36;
+    if (!animationsFrozen)
+        for (auto &entry : m_independentAnimations)
+            if (entry.animation.alive()) entry.animation.update(timeScale);
+    m_independentAnimations.erase(std::remove_if(m_independentAnimations.begin(),
+        m_independentAnimations.end(), [](const auto &entry) {return !entry.animation.alive();}),
+        m_independentAnimations.end());
+    if (dead) {
+        // 0x42FF60 state 2 keeps the player still while its timer advances at
+        // the global half speed. Enemy, bullet, item and level tasks continue.
+        failureAge = num::add(failureAge, timeScale);
+    } else advancePlayerAndCamera(input);
+    // The player consumes the previous enemy callback's scale, then the retail
+    // task clears it before priority-12 enemies compute the next value.
+    m_playerSpeedScale = 1;
     advanceWorld();
     advanceChargeItems();
     if (m_enemyEffectAnimations) {
@@ -50,7 +64,7 @@ void LevelSimulation::update(const platform::InputState &input)
             if (!event.enemyAnimation) continue;
             event.seed = seed();
             format::AnmAnimation animation;
-            if (animation.start(*m_enemyEffectAnimations, event.script, 0, 0, event.seed))
+            if (animation.start(*m_enemyEffectAnimations, event.script, 0, 0, event.seed, true, timeScale))
                 m_seed = animation.randomState();
         }
     }
@@ -65,12 +79,19 @@ void LevelSimulation::advanceShutterErase()
     // its 288 spark, so this ordering is replay-visible.
     // One tick later every spawned 294 burst executes bullet.anm 294's t=2 opcode
     // batch, which draws seven 32-bit values (two 16-bit rotations each).
-    for (auto &burst : m_pendingShutterBursts) {
-        burst.seed = seed();
-        m_effects.push_back(burst);
+    for (auto &pending : m_pendingShutterBursts) {
+        if (pending.clock < 2) {
+            pending.clock = num::add(pending.clock, timeScale);
+            continue;
+        }
+        pending.event.seed = seed();
+        m_effects.push_back(pending.event);
         for (int draw = 0; draw < 14; ++draw) m_seed = num::rotateSeed16(m_seed);
+        pending.clock = -1;
     }
-    m_pendingShutterBursts.clear();
+    m_pendingShutterBursts.erase(std::remove_if(m_pendingShutterBursts.begin(),
+        m_pendingShutterBursts.end(), [](const auto &pending) {return pending.clock < 0;}),
+        m_pendingShutterBursts.end());
     if (m_erasing) {
         ++m_eraseTicks;
         // Retail's manager leaves the erase state after two passes (the seed
@@ -103,7 +124,8 @@ void LevelSimulation::advancePhotoResult()
             for (auto &enemy : m_enemies)
                 if (!enemy.boss) enemy.alive = false;
         } else if (phase == 15) {
-            clearBullets();
+            cancelBullets();
+            cancelLasers();
         }
         m_successResultReady = phase >= 30;
         successAge = num::add(successAge, timeScale);
@@ -128,16 +150,35 @@ void LevelSimulation::advancePlayerAndCamera(const platform::InputState &input)
     }
 
     const bool shooting = input.shoot || input.shootHeld;
+    // 0x42F190 turns the direction bits into one of eight states in a fixed
+    // order: up+left, down+left, up+right, down+right, down, up, left, right.
+    // Left therefore wins over right and down over up when both are held, and
+    // an opposite-direction pair still moves diagonally instead of cancelling.
+    const bool up = input.upHeld || input.up;
+    const bool down = input.downHeld || input.down;
+    const bool left = input.leftHeld || input.left;
+    const bool right = input.rightHeld || input.right;
     float dx = 0, dy = 0;
-    if (input.rightHeld || input.right) {
-        dx = 1;
-    } else if (input.leftHeld || input.left) {
+    if (up && left) {
         dx = -1;
-    }
-    if (input.downHeld || input.down) {
-        dy = 1;
-    } else if (input.upHeld || input.up) {
         dy = -1;
+    } else if (down && left) {
+        dx = -1;
+        dy = 1;
+    } else if (up && right) {
+        dx = 1;
+        dy = -1;
+    } else if (down && right) {
+        dx = 1;
+        dy = 1;
+    } else if (down) {
+        dy = 1;
+    } else if (up) {
+        dy = -1;
+    } else if (left) {
+        dx = -1;
+    } else if (right) {
+        dx = 1;
     }
     const auto advanceCameraAge = [&] {
         m_previousCameraAge = int(m_cameraAge);
@@ -191,6 +232,10 @@ void LevelSimulation::advancePlayerAndCamera(const platform::InputState &input)
             // so the capture sees this frame's pre-move bullet positions.
             photograph();
         }
+        // Retail's player task keeps running with a zeroed direction while the
+        // aim state pans the camera, so the stored coordinates are re-quantised
+        // here instead of being left untouched.
+        quantizePlayerPosition();
         advanceCameraAge();
         return;
     }
@@ -205,6 +250,18 @@ void LevelSimulation::advancePlayerAndCamera(const platform::InputState &input)
     if (!cameraFrozen) advanceCameraAge();
 }
 
+void LevelSimulation::quantizePlayerPosition()
+{
+    // 0x42F190 applies the step and the two-decimal quantisation on every
+    // frame, including the aiming state (where the direction is zeroed) and the
+    // shutter hold (where player+10776 scales the step to zero). The float32
+    // multiply inside floor() matters: floor(320.36f * 100) / 100 lands on
+    // 320.35 while 117.67f * 100 rounds up to 11767, so a stationary frame can
+    // still move a coordinate by one hundredth.
+    playerX = num::clamp(floorHundredths(playerX), -184.0f, 184.0f);
+    playerY = num::clamp(floorHundredths(playerY), 32.0f, 436.0f);
+}
+
 void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
 {
     const bool diagonal = dx != 0 && dy != 0;
@@ -214,6 +271,7 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
             // scale at zero through the shutter result, so a down/up input in
             // the recorded stream moves nothing until frame 35 of the sequence.
             --m_shutterHold;
+            quantizePlayerPosition();
         } else {
             // Retail runs the player update in camera states 0, 2 and 3; only
             // the aiming state pins the direction to zero. The runtime speed
@@ -222,12 +280,9 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
             if (diagonal) speed = focused ? m_slowDiagonal : m_fastDiagonal;
             else speed = focused ? m_slow : m_fast;
             if (focused && shooting) speed = num::mul(speed, .22f);
-            playerX = num::clamp(
-                floorHundredths(num::add(playerX, num::mul(num::mul(dx, speed), timeScale))),
-                -184.0f, 184.0f);
-            playerY = num::clamp(
-                floorHundredths(num::add(playerY, num::mul(num::mul(dy, speed), timeScale))),
-                32.0f, 436.0f);
+            playerX = num::add(playerX, num::mul(num::mul(num::mul(dx, speed), m_playerSpeedScale), timeScale));
+            playerY = num::add(playerY, num::mul(num::mul(num::mul(dy, speed), m_playerSpeedScale), timeScale));
+            quantizePlayerPosition();
             // Retail selects script 1/3 while moving left/right and 2/4 when that
             // direction stops; a neutral idle keeps the current script.
             const int direction = dx < 0 ? -1 : dx > 0 ? 1 : 0;
@@ -261,12 +316,7 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
         }
 
         float targetX = playerX, targetY = playerY;
-        const Enemy *boss = nullptr;
-        for (const auto &enemy : m_enemies)
-            if (enemy.alive && enemy.boss) {
-                boss = &enemy;
-                break;
-            }
+        const Enemy *boss = photoTarget(0);
         if (m_charging) {
             targetX = playerX;
             targetY = playerY;
@@ -312,15 +362,25 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
                     : num::atan2(num::sub(boss->y, playerY), num::sub(boss->x, playerX));
                 const float pi = float(num::kPi);
                 float turn = num::sub(aim, m_cameraAngle);
-                if (turn > pi) turn = num::sub(turn, 2 * pi);
-                else if (turn < -pi) turn = num::add(turn, 2 * pi);
+                // 0x41B580 normalises repeatedly: the stored following angle
+                // can accumulate more than one full turn during a long replay.
+                while (turn > pi) turn = num::sub(turn, 2 * pi);
+                while (turn < -pi) turn = num::add(turn, 2 * pi);
                 m_cameraAngle = num::add(m_cameraAngle, num::mul(turn, .04f));
             }
-            const float angle = focused
-                ? num::atan2(num::sub(boss->y, playerY), num::sub(boss->x, playerX))
-                : m_cameraAngle;
-            targetX = num::add(playerX, num::mul(num::cos(angle), m_cameraDistance));
-            targetY = num::add(playerY, num::mul(num::sin(angle), m_cameraDistance));
+            float offsetX, offsetY;
+            if (focused) {
+                offsetX = num::sub(boss->x, playerX);
+                offsetY = num::sub(boss->y, playerY);
+                num::normalize2(offsetX, offsetY);
+                offsetX = num::mul(offsetX, m_cameraDistance);
+                offsetY = num::mul(offsetY, m_cameraDistance);
+            } else {
+                offsetX = num::narrow(std::cos(num::wide(m_cameraAngle)) * m_cameraDistance);
+                offsetY = num::narrow(std::sin(num::wide(m_cameraAngle)) * m_cameraDistance);
+            }
+            targetX = num::add(playerX, offsetX);
+            targetY = num::add(playerY, offsetY);
             m_previousPlayerX = playerX;
             m_previousPlayerY = playerY;
         }
@@ -407,6 +467,29 @@ void LevelSimulation::updateAimPose()
     playerAimSprite = 24 + int(num::div(angle, .7853982f)) % 8;
 }
 
+void LevelSimulation::advanceEnemyAnimation(Enemy &enemy)
+{
+    // 0x416290 advances the enemy's main ANM after ECL and movement.
+    if (!m_enemyEffectAnimations) return;
+    for (std::size_t slot = 0; slot < enemy.visuals.size(); ++slot) {
+        const int script = enemy.visualScripts[slot];
+        auto &visual = enemy.visuals[slot];
+        if (script < 0) {
+            if (enemy.visualScripts[slot] == -1 && visual.alive()) visual = {};
+            continue;
+        }
+        visual.bindGlobalSeed(&m_seed);
+        if (script != visual.scriptId()) {
+            if (!visual.start(*m_enemyEffectAnimations, script, 0, 0, 1, true, timeScale)) {
+                visual = {};
+                continue;
+            }
+        }
+        visual.setOffset(320 + enemy.x, 16 + enemy.y);
+        visual.update(timeScale);
+    }
+}
+
 void LevelSimulation::advanceWorld()
 {
     const bool frozen = shutterFrozen();
@@ -427,9 +510,16 @@ void LevelSimulation::advanceWorld()
     // shutter result page therefore moves nothing: the erased set is exactly the
     // frozen capture set. Only the photo manager (0x42C3E0) keeps running.
     if (!frozen) {
-        for (std::size_t i = 0; i < m_enemies.size(); ++i) {
-            auto &enemy = m_enemies[i];
-            if (!enemy.alive) continue;
+        for (int slot = 0; slot < int(m_enemyBySlot.size()); ++slot) {
+            auto *entry = m_enemyBySlot[slot];
+            if (!entry || !entry->alive) continue;
+            auto &enemy = *entry;
+            // The captured non-scripted enemy remains drawable for one enemy
+            // tick before the retail slot is released (0x415970).
+            if (enemy.retirePhase) {
+                if (++enemy.retirePhase > 2) enemy.alive = false;
+                continue;
+            }
             if (enemy.pendingPhotoScript >= 0) {
                 enemy.main = Thread{};
                 enemy.main.script = enemy.pendingPhotoScript;
@@ -448,6 +538,13 @@ void LevelSimulation::advanceWorld()
             for (auto &thread : enemy.async)
                 if (enemy.alive) run(enemy, thread);
             if (enemy.alive) move(enemy);
+            // 0x415970 tests each enemy after its movement, before its ANM
+            // and before the bullet-manager task. A hit slows later slots.
+            if (enemy.alive && enemy.collision && !invulnerable && !cleared && !dead && frames > 60 &&
+                std::fabs(num::sub(enemy.x, playerX)) <= num::add(num::mul(enemy.hitWidth, .5f), m_hit) &&
+                std::fabs(num::sub(enemy.y, playerY)) <= num::add(num::mul(enemy.hitHeight, .5f), m_hit))
+                hitPlayer({CollisionKind::Enemy, enemy.id, enemy.x, enemy.y});
+            advanceEnemyAnimation(enemy);
         }
     }
 
@@ -456,44 +553,44 @@ void LevelSimulation::advanceWorld()
 
 void LevelSimulation::advanceBulletsAndCollisions(bool shutterFrozen)
 {
-    CollisionSource collision;
-    const bool canCollide = !invulnerable && !cleared && frames > 60 && !shutterFrozen;
-    for (auto &bullet : m_bullets) {
-        if (!bullet.alive) continue;
-        if (!shutterFrozen) tickBullet(bullet);
-        if (!canCollide || bullet.appearing || bullet.grace > 0 || !bullet.alive) continue;
-        const float reach = num::add(m_hit, bullet.radius);
-        if (std::fabs(num::sub(bullet.x, playerX)) <= reach &&
-            std::fabs(num::sub(bullet.y, playerY)) <= reach &&
-            collision.kind == CollisionKind::None)
-            collision = {CollisionKind::Bullet, bullet.id, bullet.x, bullet.y};
-    }
+    if (!shutterFrozen) advanceLasers();
+    const bool canCollide = !invulnerable && !cleared && !dead && frames > 60 && !shutterFrozen;
     if (canCollide) {
-        for (const auto &enemy : m_enemies) {
-            if (!enemy.alive || !enemy.collision) continue;
-            if (std::fabs(num::sub(enemy.x, playerX)) <=
-                    num::add(num::mul(enemy.hitWidth, .5f), m_hit) &&
-                std::fabs(num::sub(enemy.y, playerY)) <=
-                    num::add(num::mul(enemy.hitHeight, .5f), m_hit)) {
-                if (collision.kind == CollisionKind::None)
-                    collision = {CollisionKind::Enemy, enemy.id, enemy.x, enemy.y};
+        for (const auto &laser : m_lasers) {
+            if (laserHitsPlayer(laser)) {
+                hitPlayer({CollisionKind::Laser, laser.id, laser.x, laser.y});
                 break;
             }
         }
     }
-    if (collision.kind != CollisionKind::None) {
-        dead = true;
-        m_collisionSource = collision;
-        ++collisionEvent;
-        timeScale = .5f;
-        failureAge = 0;
-        collisionX = playerX;
-        collisionY = playerY;
-        sound(4);
-        // 0x4306D0 starts 32 bullet.anm 290 sparks; each one's opcode 40
-        // consumes a global draw before the retry (or the demo) continues.
-        for (int i = 0; i < 32; ++i) (void)random();
+    m_bulletCount = 0;
+    for (int slot = 0; slot < kBulletSlots; ++slot) {
+        auto *entry = m_bulletBySlot[slot];
+        if (!entry || !entry->alive) continue;
+        auto &bullet = *entry;
+        if (!shutterFrozen) tickBullet(bullet);
+        // 0x405120 counts only slots already visited. Children allocated in
+        // an earlier physical slot become visible to this count next tick.
+        if (bullet.alive) ++m_bulletCount;
     }
+}
+
+void LevelSimulation::hitPlayer(const CollisionSource &collision)
+{
+    if (dead || collision.kind == CollisionKind::None) return;
+    dead = true;
+    m_collisionSource = collision;
+    ++collisionEvent;
+    collisionSeed = seed();
+    collisionAnimationScale = timeScale;
+    timeScale = .5f;
+    failureAge = 0;
+    collisionX = playerX;
+    collisionY = playerY;
+    sound(4);
+    // 0x4306D0: 32 script-290 VMs, four uint32 draws each. The new
+    // time scale takes effect before the hit bullet's ANM and later slots.
+    for (int i = 0; i < 128; ++i) (void)random();
 }
 
 void LevelSimulation::finishTick()
@@ -501,11 +598,16 @@ void LevelSimulation::finishTick()
     m_bullets.erase(std::remove_if(m_bullets.begin(), m_bullets.end(),
                                    [](const auto &bullet) { return !bullet.alive; }),
                     m_bullets.end());
+    m_bulletBySlot = {};
+    for (auto &bullet : m_bullets) m_bulletBySlot[bullet.slot] = &bullet;
     m_enemies.erase(std::remove_if(m_enemies.begin(), m_enemies.end(),
                                    [](const auto &enemy) { return !enemy.alive; }),
                     m_enemies.end());
+    std::sort(m_enemies.begin(), m_enemies.end(), [](const auto &a, const auto &b) {return a.slot < b.slot;});
+    m_enemyBySlot = {};
+    for (auto &enemy : m_enemies) m_enemyBySlot[enemy.slot] = &enemy;
 
-    if (!dead) {
+    if (!dead || failureAge < 30) {
         if (remaining > 0) {
             const float previous = remaining;
             remaining = num::max(0.0f, num::sub(remaining, timeScale));

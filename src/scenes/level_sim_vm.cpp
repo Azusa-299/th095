@@ -4,11 +4,28 @@
 #include "../numeric/numeric.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace th95::scene {
+// Retail AddNormalizeAngle (0x41B500) folds the value into (-PI, PI] with
+// single-precision adds/subtracts, at most 0x21 iterations per side.
+float LevelSimulation::normalizeAngle(float angle)
+{
+    constexpr float pi = 3.14159274f, twoPi = 6.28318548f;
+    for (int step = 0; step <= 0x20 && angle > pi; ++step) angle = numeric::sub(angle, twoPi);
+    for (int step = 0; step <= 0x20 && angle < -3.14159274f; ++step) angle = numeric::add(angle, twoPi);
+    return angle;
+}
+
+// Retail's eight-entry interpolator table (0x4A4250) is seven copies of
+// 0x4115A0 and one Hermite callback at 0x411600; the frame tail in
+// level_sim_actor.cpp runs them.
 
 float LevelSimulation::variable(Enemy &enemy, Thread &thread, int id)
 {
+    if (debugRandomDraws() && (id == 10016 || id == 10017 || id == 10018 || id == 10019 || id == 10065))
+        std::fprintf(stderr, "ECLRNG frame=%d enemy=%u script=%d op=%d off=%u id=%d seed=%u\n",
+                     frames, enemy.id, thread.script, m_debugOpcode, m_debugOffset, id, unsigned(seed()));
     if (id >= 10000 && id <= 10007) return float(thread.integers[id - 10000]);
     if (id >= 10008 && id <= 10015) return thread.floats[id - 10008];
     if (id >= 10020 && id <= 10023) return float(thread.counters[id - 10020]);
@@ -22,8 +39,8 @@ float LevelSimulation::variable(Enemy &enemy, Thread &thread, int id)
     case 10017: return unit();
     case 10018: return float(random());
     case 10019: return numeric::sub(numeric::mul(unit(), 2.0f), 1.0f);
-    case 10026: return enemy.x;
-    case 10027: return enemy.y;
+    case 10026: return enemy.worldX;
+    case 10027: return enemy.worldY;
     case 10028: return 0;
     case 10029: return playerX;
     case 10030: return playerY;
@@ -39,6 +56,16 @@ float LevelSimulation::variable(Enemy &enemy, Thread &thread, int id)
     case 10069: return enemy.vx;
     case 10070: return enemy.vy;
     case 10081: return float(photos);
+    case 10082: {
+        // Retail reads photoTargets[0]->worldPosition.x; the slot is written by
+        // ECL 0x6D (boss registration), so LV3 scripts can orbit the target.
+        const Enemy *target = photoTarget(0);
+        return target ? target->worldX : 0.0f;
+    }
+    case 10083: {
+        const Enemy *target = photoTarget(0);
+        return target ? target->worldY : 0.0f;
+    }
     case 10085:
         return numeric::atan2(
             numeric::sub(playerY, numeric::add(enemy.y, enemy.shotY)),
@@ -122,9 +149,31 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
     const float spread = f(6);
     const float speed = f(3);
     const float speed2 = f(4);
-    const float aim = numeric::atan2(
-        numeric::sub(playerY, numeric::add(enemy.y, enemy.shotY)),
-        numeric::sub(playerX, numeric::add(enemy.x, enemy.shotX)));
+    BulletPattern pattern;
+    pattern.x = numeric::add(enemy.x, enemy.shotX);
+    pattern.y = numeric::add(enemy.y, enemy.shotY);
+    pattern.type = type; pattern.color = color;
+    pattern.count = count; pattern.layers = layers; pattern.mode = mode;
+    pattern.angle = angle; pattern.spread = spread;
+    pattern.speed = speed; pattern.speed2 = speed2;
+    pattern.flags = n(7);
+    pattern.extensions = enemy.extensions;
+    pattern.shotSound = enemy.shotSound;
+    pattern.transformSound = enemy.transformSound;
+    emitPattern(pattern);
+}
+
+void LevelSimulation::emitPattern(const BulletPattern &pattern)
+{
+    const auto &[x,y,angle,spread,speed,speed2,type,color,count,layers,mode,
+                 flags,extension,shotSound,transformSound,extensions] = pattern;
+    if (type < 0 || type >= 24 || count < 0 || count > kBulletSlots ||
+        layers < 0 || layers > kBulletSlots || mode < 0 || mode > 8 ||
+        extension < 0 || extension >= 18) {
+        recordFault(vm::Fault::InvalidOperand, 0, 0, type);
+        return;
+    }
+    const float aim = numeric::atan2(numeric::sub(playerY, y), numeric::sub(playerX, x));
     for (int layer = 0; layer < layers; ++layer)
         for (int index = 0; index < count; ++index) {
             const int slot = allocateBulletSlot();
@@ -170,20 +219,20 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
                 direction = numeric::add(numeric::mul(unit(), numeric::sub(angle, spread)), spread);
                 velocity = numeric::add(numeric::mul(unit(), numeric::sub(speed, speed2)), speed2);
             }
-            const int flags = n(7);
             Bullet bullet;
             bullet.id = m_nextId++;
             bullet.slot = slot;
-            bullet.x = numeric::add(enemy.x, enemy.shotX);
-            bullet.y = numeric::add(enemy.y, enemy.shotY);
+            bullet.x = x;
+            bullet.y = y;
             bullet.type = type;
             bullet.color = color;
-            bullet.angle = numeric::wrapAngle(direction);
+            bullet.angle = normalizeAngle(direction);
             bullet.speed = velocity;
             bullet.radius = numeric::div(bulletRadius(type), 2);
             bullet.flags = flags;
-            bullet.extensions = enemy.extensions;
-            bullet.sound = enemy.transformSound;
+            bullet.extensions = extensions;
+            bullet.extension = extension;
+            bullet.sound = transformSound;
             // Appearance interrupt 7/8/9 starts four velocity steps behind.
             if (bullet.flags & 14) {
                 bullet.x = numeric::sub(bullet.x, numeric::mul(numeric::mul(numeric::cos(direction),
@@ -195,28 +244,41 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
             bullet.vy = numeric::mul(numeric::sin(direction), velocity);
             const int interrupt=bullet.flags&2?7:bullet.flags&4?8:bullet.flags&8?9:2;
             bullet.appearing = interrupt != 2;
-            startBulletTransform(bullet);
             startBulletAnimation(bullet, interrupt);
+            startBulletTransform(bullet);
+            if (m_bulletAnimations) bullet.animation.update(timeScale);
             m_bullets.push_back(std::move(bullet));
+            if (m_bullets.back().alive) m_bulletBySlot[slot] = &m_bullets.back();
+            m_nextBulletSlot = (slot + 1) % kBulletSlots;
             ++emitted;
         }
-    if (n(7) & 512) {
-        sound(enemy.shotSound, numeric::add(enemy.x, enemy.shotX));
+    if (flags & 512) {
+        sound(shotSound, x);
         ++volleyEvent;
-        volleyX = numeric::add(enemy.x, enemy.shotX);
-        volleyY = numeric::add(enemy.y, enemy.shotY);
+        volleyX = x;
+        volleyY = y;
     }
 }
 
 void LevelSimulation::run(Enemy &enemy, Thread &thread)
 {
     if (thread.script < 0) return;
-    // The retail VM advances the script clock every tick, including ticks the
-    // thread spends inside a wait; the wait timer is a separate countdown.
+    // The wait countdown and the script clock are separate fields. A tick spent
+    // waiting freezes the clock (see below) and costs one step of the countdown.
+    bool waited = false;
     const auto body = [&]() {
     for (int budget = 0; budget < 4096; ++budget) {
-        if (thread.wait > 0) {
-            thread.wait = numeric::max(0.0f, numeric::sub(thread.wait, timeScale));
+        // Retail refreshes +10484 from local +10400 at every loop head.
+        // Interpolation writes local coordinates but other actors can still
+        // observe this pre-movement world sample until the next VM tick.
+        enemy.worldX = enemy.x;
+        enemy.worldY = enemy.y;
+        if (int(thread.wait) > 0) {
+            thread.wait = numeric::sub(thread.wait, timeScale);
+            // Retail 0x408f8d subtracts one step from the script clock on the
+            // tick it spends waiting and the tail adds the same step back, so a
+            // waiting tick leaves the clock frozen.
+            waited = true;
             return;
         }
         if (thread.script < 0 || thread.script >= int(m_ecl.scripts.size())) {
@@ -235,6 +297,8 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             return;
         }
         if (float(command.time) > numeric::floorValue(thread.time)) break;
+        m_debugOpcode = command.opcode;
+        m_debugOffset = command.offset;
         ++executed;
         ++thread.pc;
         const auto f = [&](int index) {
@@ -265,8 +329,12 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
         case 0: break;
         case 1: enemy.alive = false; thread.script = -1; return;
         case 2:
+            // Retail's case 2 falls back to the loop head after storing the
+            // timer, so the setting tick already consumes one step of it
+            // (0x408E70: LABEL_992 advances the command pointer and loops, the
+            // head then sees timer > 0 and subtracts). "wait 2" therefore costs
+            // one skipped tick, not two.
             thread.wait = float(n(0));
-            if (thread.wait > 0) return;
             break;
         case 4: jump(command.integer(0), command.integer(1)); break;
         case 5: {
@@ -281,6 +349,20 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
         case 10:
             put(numeric::add(variable(enemy, thread, command.integer(0)), float(n(1))), true);
             break;
+        case 11:
+            // 0x40941E: integer in-place SUBTRACT (dest -= operand 1).
+            put(float(numeric::wrapSub(
+                    numeric::truncToInt(variable(enemy, thread, command.integer(0))), n(1))),
+                true);
+            break;
+        case 14: {
+            // 0x40968D: integer in-place MODULO (dest = dest % operand 1, idiv
+            // remainder). LV4-4's ecl7_b keeps its volley counter here.
+            const int divisor = n(1);
+            const int value = numeric::truncToInt(variable(enemy, thread, command.integer(0)));
+            put(divisor ? float(value % divisor) : 0.0f, true);
+            break;
+        }
         case 15:
             put(numeric::add(variable(enemy, thread, int(command.number(0))), f(1)), false);
             break;
@@ -289,6 +371,10 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             break;
         case 17:
             put(numeric::mul(variable(enemy, thread, int(command.number(0))), f(1)), false);
+            break;
+        case 18:
+            // Float DIVIDE 0x12; LV3 script 7 uses it to derive a volley wait.
+            put(numeric::div(variable(enemy, thread, int(command.number(0))), f(1)), false);
             break;
         // 0x14..0x18 are the two-operand integer forms; 0x15 is SUBTRACT and
         // 0x16 is MULTIPLY in the retail table, which LV1-4 script 4 uses to
@@ -320,23 +406,68 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                    numeric::add(variable(enemy, thread, id), 1.0f), true);
             break;
         }
+        case 35: {
+            // 0x411700: interpolate one variable to a value already known to the
+            // script. Retail resolves operand 2 twice (once for the delta, once
+            // for the additive term), so a random operand there draws twice.
+            const float from = f(1);
+            const float delta = numeric::sub(from, f(2));
+            const float factor = f(3);
+            put(numeric::add(numeric::mul(delta, factor), f(2)), false);
+            break;
+        }
+        case 36: {
+            // 0x4117F0: install the first free (or same-target) interpolator
+            // slot. Operand 0 is the raw float variable id, 1 the duration,
+            // 2 the callback index, 3 the easing mode and 4..7 the parameters.
+            const float target = command.number(0);
+            for (auto &slot : thread.interpolation) {
+                if (slot.active && slot.affectedVariable != target) continue;
+                slot.active = true;
+                slot.timer = 0;
+                slot.affectedVariable = target;
+                slot.duration = n(1);
+                slot.callbackIndex = n(2);
+                slot.easing = n(3);
+                for (int index = 0; index < 4; ++index)
+                    slot.parameters[index] = command.number(std::size_t(4 + index));
+                break;
+            }
+            break;
+        }
+        case 37:
+            // 0x409F7F: fold a float operand into (-PI, PI] through the retail
+            // AddNormalizeAngle helper before storing it.
+            put(normalizeAngle(f(0)), false);
+            break;
         case 38: {
             // ECL 0x26: polar velocity. arg0/arg1 are the two destination
             // variables, arg2 the angle and arg3 the speed.
-            const float angle = f(2), speed = f(3);
+            const float angle = normalizeAngle(f(2)), speed = f(3);
             assign(enemy, thread, int(command.number(0)),
                    numeric::mul(numeric::cos(angle), speed), false);
             assign(enemy, thread, int(command.number(1)),
                    numeric::mul(numeric::sin(angle), speed), false);
             break;
         }
+        // 0x28..0x33 are the comparison family (0x4215F0). Even opcodes compare
+        // integers, odd opcodes floats: ==, !=, <, <=, >, >=.
+        case 40: if (n(0) == n(1)) jump(command.integer(2), command.integer(3)); break;
+        case 41: if (f(0) == f(1)) jump(command.integer(2), command.integer(3)); break;
+        case 42: if (n(0) != n(1)) jump(command.integer(2), command.integer(3)); break;
+        case 43: if (f(0) != f(1)) jump(command.integer(2), command.integer(3)); break;
         case 44: if (n(0) < n(1)) jump(command.integer(2), command.integer(3)); break;
+        case 45: if (f(0) < f(1)) jump(command.integer(2), command.integer(3)); break;
+        case 46: if (n(0) <= n(1)) jump(command.integer(2), command.integer(3)); break;
         case 47: if (f(0) <= f(1)) jump(command.integer(2), command.integer(3)); break;
+        case 48: if (n(0) > n(1)) jump(command.integer(2), command.integer(3)); break;
+        case 49: if (f(0) > f(1)) jump(command.integer(2), command.integer(3)); break;
+        case 50: if (n(0) >= n(1)) jump(command.integer(2), command.integer(3)); break;
         case 51: if (f(0) >= f(1)) jump(command.integer(2), command.integer(3)); break;
         case 52:
             thread.stack.push_back({thread.script, thread.pc, thread.time, thread.integers,
                                     thread.floats, thread.counters, thread.intArguments,
-                                    thread.arguments, thread.scratch});
+                                    thread.arguments, thread.scratch, thread.interpolation, thread.callback});
             thread.script = n(0);
             thread.pc = 0;
             thread.time = 0;
@@ -359,48 +490,64 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                 thread.intArguments = frame.intArguments;
                 thread.arguments = frame.arguments;
                 thread.scratch = frame.scratch;
+                thread.interpolation = frame.interpolation;
+                thread.callback = frame.callback;
             }
             break;
-        case 54: enemy.animation = n(0); break;
-        case 55: enemy.animation = n(0); enemy.lastDirection = -1; break;
-        case 62: enemy.animation = 7; break;
+        case 54: setEnemyScript(enemy, 0, n(0)); break;
+        case 55: {
+            // 0x412190: idle, moving left/right, stopping left/right, photo.
+            const int first = n(0);
+            for (int slot = 0; slot < 6; ++slot) enemy.directionScripts[slot] = first + slot;
+            enemy.lastDirection = -1;
+            break;
+        }
+        case 56:
+            for (int slot = 5; slot >= 0; --slot) enemy.directionScripts[slot] = n(slot);
+            enemy.lastDirection = -1;
+            break;
+        case 62: setEnemyScript(enemy, 0, enemy.directionScripts[5]); break;
         case 63: enemy.x = f(0); enemy.y = f(1); enemy.vx = enemy.vy = 0; break;
         case 64:
-            enemy.startX = enemy.x;
-            enemy.startY = enemy.y;
-            enemy.deltaX = numeric::sub(f(2), enemy.x);
-            enemy.deltaY = numeric::sub(f(3), enemy.y);
-            enemy.moveTime = 0;
+            enemy.startX = enemy.worldX;
+            enemy.startY = enemy.worldY;
+            enemy.deltaX = numeric::sub(f(2), enemy.worldX);
+            enemy.deltaY = numeric::sub(f(3), enemy.worldY);
             enemy.moveDuration = float(n(0));
+            enemy.moveTime = enemy.moveDuration;
             enemy.ease = n(1);
             enemy.moveMode = 2;
             break;
         case 65:
-            enemy.angle = f(0);
+            // 0x40A980 calls AddNormalizeAngle before storing +0x2900.
+            // Long-running ECL loops can supply many turns; each retail
+            // subtraction rounds to float32 and affects proximity callbacks.
+            enemy.angle = normalizeAngle(f(0));
             enemy.speed = f(1);
             enemy.moveMode = 1;
             enemy.moveDuration = 0;
             break;
         case 66: {
             const float angle = f(2), speed = f(3);
-            enemy.startX = enemy.x;
-            enemy.startY = enemy.y;
-            enemy.moveTime = 0;
+            enemy.startX = enemy.worldX;
+            enemy.startY = enemy.worldY;
             enemy.moveDuration = float(n(0));
+            enemy.moveTime = enemy.moveDuration;
             enemy.ease = n(1);
-            enemy.deltaX = numeric::mul(numeric::mul(numeric::cos(angle), speed),
-                                        enemy.moveDuration);
-            enemy.deltaY = numeric::mul(numeric::mul(numeric::sin(angle), speed),
-                                        enemy.moveDuration);
+            enemy.deltaX = numeric::mul(numeric::mul(numeric::cos(angle), speed), enemy.moveDuration);
+            enemy.deltaY = numeric::mul(numeric::mul(numeric::sin(angle), speed), enemy.moveDuration);
             enemy.moveMode = 2;
             break;
         }
         case 67: {
             constexpr float pi = float(numeric::kPi), halfPi = float(numeric::kPi / 2);
+            // Retail's D3D runtime uses single-precision x87 arithmetic.
+            // The divide, multiply and offset each round before the angle is
+            // used by a later movement/edge-reflection branch.
             const float randomAngle = numeric::mul(unit(), halfPi);
             float angle = playerX >= enemy.x
                 ? numeric::sub(randomAngle, float(numeric::kPi / 4))
-                : numeric::wrapAngle(numeric::add(randomAngle, float(numeric::kPi * 3 / 4)));
+                : normalizeAngle(numeric::add(randomAngle, float(numeric::kPi * 3 / 4)));
             if (enemy.x < numeric::add(enemy.minX, 96)) {
                 if (angle > halfPi) angle = numeric::sub(pi, angle);
                 else if (angle < -halfPi) angle = numeric::sub(-pi, angle);
@@ -411,15 +558,13 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             }
             if (numeric::add(enemy.minY, 48) > enemy.y && angle < 0) angle = numeric::neg(angle);
             if (numeric::sub(enemy.maxY, 48) < enemy.y && angle > 0) angle = numeric::neg(angle);
-            enemy.startX = enemy.x;
-            enemy.startY = enemy.y;
-            enemy.moveTime = 0;
+            enemy.startX = enemy.worldX;
+            enemy.startY = enemy.worldY;
             enemy.moveDuration = float(n(0));
+            enemy.moveTime = enemy.moveDuration;
             enemy.ease = n(1);
-            enemy.deltaX = numeric::mul(numeric::mul(numeric::cos(angle), f(2)),
-                                        enemy.moveDuration);
-            enemy.deltaY = numeric::mul(numeric::mul(numeric::sin(angle), f(2)),
-                                        enemy.moveDuration);
+            enemy.deltaX = numeric::mul(numeric::mul(numeric::cos(angle), f(2)), enemy.moveDuration);
+            enemy.deltaY = numeric::mul(numeric::mul(numeric::sin(angle), f(2)), enemy.moveDuration);
             enemy.moveMode = 2;
             break;
         }
@@ -451,7 +596,7 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             if (flags & 1) enemy.attackable = set;
             if (flags & 2) enemy.collision = set;
             if (flags & 8) enemy.hidden = !set;
-            if (flags & 16) enemy.boundsCheck = !set;
+            if (flags & 16) enemy.boundsCheck = set;
             break;
         }
         case 83: spawn(n(0), enemy.x, enemy.y, &thread); break;
@@ -480,7 +625,7 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             enemy.extensions[slot] = {n(1), n(3), n(4), f(5), f(6), n(2)};
             break;
         }
-        case 102: clearBullets(); break;
+        case 102: cancelBullets(); cancelLasers(); break;
         case 103: enemy.shotSound = n(0); enemy.transformSound = n(1); break;
         case 104: {
             sound(14);
@@ -520,7 +665,26 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             }
             break;
         }
-        case 109: enemy.boss = n(0) >= 0; break;
+        case 109: {
+            // 0x40BCDF: a non-negative operand registers the enemy in that
+            // boss/photo-target slot (+0x2BE5 keeps the slot index); a negative
+            // operand releases the slot it owns.
+            const int slot = n(0);
+            if (slot >= 0) {
+                if (slot < int(m_photoTargets.size())) {
+                    m_photoTargets[std::size_t(slot)] = enemy.id;
+                    enemy.photoTargetSlot = slot;
+                }
+                enemy.boss = true;
+            } else {
+                if (enemy.photoTargetSlot >= 0 &&
+                    enemy.photoTargetSlot < int(m_photoTargets.size()))
+                    m_photoTargets[std::size_t(enemy.photoTargetSlot)] = 0;
+                enemy.photoTargetSlot = -1;
+                enemy.boss = false;
+            }
+            break;
+        }
         case 112: enemy.word10330 = n(0); break;
         case 114: remaining = float(n(0)); break;
         case 115: {
@@ -545,7 +709,15 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                 async.script = sub;
                 async.pc = 0;
                 async.time = 0;
+                // Retail memsets the new async thread (0x75 mallocs 0x2538
+                // bytes and only then copies the parent's variables), so the
+                // child never inherits the parent's wait countdown.
+                async.wait = 0;
                 async.stack.clear();
+                // The interpolator slots belong to the context, and retail
+                // memsets the child context before copying the variables.
+                async.interpolation = {};
+                async.callback = -1;
             }
             enemy.async[slot] = async;
             break;
@@ -564,14 +736,26 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                 timeScale = .25f;
                 break;
             case 1:
-                // Retail callback 1 spawns script 0 at every active bullet
-                // whose current ANM sprite is at least 64 px wide. The widest
-                // sprite in bullet.anm is 30 px, so it never fires in TH095.
+            {
+                std::vector<const Bullet *> ordered;
+                for (const auto &bullet : m_bullets)
+                    if (bullet.alive && bulletSpriteWidth(bullet) >= 64) ordered.push_back(&bullet);
+                std::sort(ordered.begin(), ordered.end(), [](const auto *a, const auto *b) {return a->slot < b->slot;});
+                std::vector<std::pair<float,float>> positions;
+                for (const auto *bullet : ordered) positions.emplace_back(bullet->x, bullet->y);
+                for (const auto &[x,y] : positions) spawn(0, x, y);
+                break;
+            }
+            case 2: case 3: case 4: case 5: case 6:
+                runCallback(enemy, thread, command.integer(0));
                 break;
             default:
                 recordFault(vm::Fault::MissingService, command.opcode, command.offset, n(0));
                 break;
             }
+            break;
+        case 119:
+            thread.callback = n(0) < 0 ? -1 : n(0);
             break;
         case 124: enemy.word566 = n(0); break;
         case 141: requiredPhotos = n(0); break;
@@ -594,11 +778,48 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             (void)random();
             sound(45);
             break;
+        case 145: spawnStraightLaser(enemy, thread, command, false); break;
+        case 146: spawnStraightLaser(enemy, thread, command, true); break;
+        case 147: spawnRotatingLaser(enemy, thread, command); break;
         case 149: scoreMultiplier = f(0); break;
         case 150:
             m_effects.push_back({n(0), numeric::add(enemy.x, enemy.shotX),
                                  numeric::add(enemy.y, enemy.shotY), 0, 0, true});
             break;
+        case 151: {
+            // 0x40E878: resolve script before slot, then start time zero now.
+            const int script = n(1), slot = n(0);
+            if (slot < 0 || slot >= int(enemy.independentAnimations.size())) {
+                recordFault(vm::Fault::InvalidOperand, command.opcode, command.offset, slot);
+                break;
+            }
+            if (!m_enemyEffectAnimations) {
+                recordFault(vm::Fault::MissingResource, command.opcode, command.offset, script);
+                break;
+            }
+            auto &entry = m_independentAnimations.emplace_back();
+            entry.id = m_nextId++;
+            entry.animation.bindGlobalSeed(&m_seed);
+            if (!entry.animation.start(*m_enemyEffectAnimations, script, 0, 0, 1, true, timeScale))
+                recordFault(vm::Fault::MissingResource, command.opcode, command.offset, script);
+            entry.animation.setOffset(numeric::add(320, numeric::add(enemy.x, enemy.shotX)),
+                                      numeric::add(16, numeric::add(enemy.y, enemy.shotY)));
+            enemy.independentAnimations[slot] = entry.id;
+            break;
+        }
+        case 152: {
+            const int slot = n(0);
+            if (slot < 0 || slot >= int(enemy.independentAnimations.size())) {
+                recordFault(vm::Fault::InvalidOperand, command.opcode, command.offset, slot);
+                break;
+            }
+            for (auto &entry : m_independentAnimations)
+                if (entry.id == enemy.independentAnimations[slot] && entry.animation.alive()) {
+                    entry.animation.interrupt(n(1));
+                    break;
+                }
+            break;
+        }
         default:
             recordFault(vm::Fault::UnsupportedInstruction, command.opcode, command.offset);
             break;
@@ -611,7 +832,11 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
     }
     };
     body();
-    thread.time = numeric::add(thread.time, timeScale);
+    if (enemy.alive && thread.script >= 0) {
+        if (thread.callback >= 0) runCallback(enemy, thread, thread.callback);
+        advanceInterpolation(enemy, thread);
+    }
+    if (!waited) thread.time = numeric::add(thread.time, timeScale);
 }
 
 } // namespace th95::scene

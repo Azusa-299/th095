@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <xmmintrin.h>
 
 namespace th95::numeric {
 
@@ -70,6 +71,20 @@ inline float pow(float base, float exponent) {
 inline float hypot(float a, float b) {
     const f80 x = wide(a), y = wide(b);
     return narrow(std::sqrt(x * x + y * y));
+}
+// Retail D3DX's SSE Vec3Normalize dispatch (0x4700A0), with z=0.
+// Its rsqrt estimate and Newton step have float32 storage boundaries. Using
+// atan2/cos instead changes the camera's >=56 branch after settling.
+inline void normalize2(float &x, float &y) {
+    const __m128 vx = _mm_set_ss(x), vy = _mm_set_ss(y);
+    const __m128 square = _mm_add_ss(_mm_mul_ss(vx, vx), _mm_mul_ss(vy, vy));
+    if (_mm_cvtss_f32(square) <= 0) { x = y = 0; return; }
+    const __m128 estimate = _mm_rsqrt_ss(square);
+    const __m128 product = _mm_mul_ss(_mm_mul_ss(square, estimate), estimate);
+    const __m128 inverse = _mm_mul_ss(_mm_mul_ss(_mm_set_ss(.5f), estimate),
+                                     _mm_sub_ss(_mm_set_ss(3), product));
+    x = _mm_cvtss_f32(_mm_mul_ss(vx, inverse));
+    y = _mm_cvtss_f32(_mm_mul_ss(vy, inverse));
 }
 inline float remainder(float v, float divisor) {
     return narrow(std::remainder(wide(v), wide(divisor)));

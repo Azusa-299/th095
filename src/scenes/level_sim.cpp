@@ -6,8 +6,16 @@
 #include <cmath>
 #include <cstring>
 #include <utility>
+#include <cstdio>
+#include <cstdlib>
 
 namespace th95::scene {
+
+bool debugRandomDraws()
+{
+    static const bool enabled = std::getenv("TH95_RNG_DEBUG") != nullptr;
+    return enabled;
+}
 
 uint32_t LevelSimulation::random()
 {
@@ -53,9 +61,14 @@ bool LevelSimulation::load(const std::vector<uint8_t> &ecl, const std::vector<ui
 void LevelSimulation::restart()
 {
     m_enemies.clear();
+    m_enemyBySlot = {};
+    m_photoTargets = {};
+    m_independentAnimations.clear();
+    m_lasers.clear();
     m_chargeItems = {};
     clearBullets();
     m_nextBulletSlot = 0;
+    m_bulletCount = 0;
     m_sounds.clear();
     m_effects.clear();
     m_diagnostics.clear();
@@ -81,6 +94,7 @@ void LevelSimulation::restart()
     playerAimSprite = 24;
     photos = attempts = 0;
     score = highScore = lastPhotoScore = 0;
+    calculatedPhotoScore = 0;
     photoTargets = photoBullets = photoResultTicks = 0;
     photoSuccess = photoSelf = false;
     photoDistanceMultiplier = 1.2f;
@@ -92,6 +106,8 @@ void LevelSimulation::restart()
     m_collisionSource = {};
     shutterEvent = 0;
     collisionX = collisionY = 0;
+    collisionSeed = 1;
+    collisionAnimationScale = 1;
     emitted = executed = 0;
     scoreMultiplier = 1;
     m_globals = {};
@@ -101,6 +117,7 @@ void LevelSimulation::restart()
     m_cameraAge = 0;
     m_previousCameraAge = 0;
     m_shutterHold = 0;
+    m_playerSpeedScale = 1;
     m_erasing = false;
     m_eraseTicks = 0;
     m_pendingShutterBursts.clear();
@@ -148,7 +165,8 @@ unsigned LevelSimulation::unsupportedCount() const
            diagnosticCount(vm::Fault::UnsupportedVariable) +
            diagnosticCount(vm::Fault::InvalidOperand) +
            diagnosticCount(vm::Fault::MissingService) +
-           diagnosticCount(vm::Fault::UnresolvedJump);
+           diagnosticCount(vm::Fault::UnresolvedJump) +
+           diagnosticCount(vm::Fault::BudgetExhausted);
 }
 
 void LevelSimulation::sound(int id, float x, bool stop)
@@ -172,8 +190,14 @@ void LevelSimulation::sound(int id, float x, bool stop)
 
 void LevelSimulation::spawn(int script, float x, float y, const Thread *parent)
 {
-    if (m_enemies.size() >= 128) return;
+    if (debugRandomDraws())
+        std::fprintf(stderr, "SPAWN frame=%d script=%d x=%.3f y=%.3f parent=%d enemies=%zu\n",
+                     frames, script, x, y, parent != nullptr, m_enemies.size());
+    int slot = 0;
+    while (slot < int(m_enemyBySlot.size()) && m_enemyBySlot[slot] && m_enemyBySlot[slot]->alive) ++slot;
+    if (slot == int(m_enemyBySlot.size())) return;
     Enemy enemy;
+    enemy.slot = slot;
     enemy.interrupts.fill(-1);
     enemy.id = m_nextId++;
     enemy.x = x;
@@ -189,10 +213,11 @@ void LevelSimulation::spawn(int script, float x, float y, const Thread *parent)
     }
     m_enemies.push_back(enemy);
     auto &spawned = m_enemies.back();
+    m_enemyBySlot[slot] = &spawned;
     run(spawned, spawned.main);
     for (auto &thread : spawned.async)
         if (spawned.alive) run(spawned, thread);
-    if (spawned.alive && spawned.moveMode == 1) advanceEnemyPolarVelocity(spawned);
+    if (spawned.alive) prepareEnemyMovement(spawned);
 }
 
 int LevelSimulation::allocateBulletSlot()
@@ -210,32 +235,52 @@ void LevelSimulation::deactivateBullet(Bullet &bullet)
     if (!bullet.alive) return;
     bullet.alive = false;
     m_occupiedBulletSlots.reset(bullet.slot);
+    m_bulletBySlot[bullet.slot] = nullptr;
 }
 
 void LevelSimulation::clearBullets()
 {
     m_bullets.clear();
     m_occupiedBulletSlots.reset();
+    m_bulletBySlot = {};
+}
+
+void LevelSimulation::cancelBullets()
+{
+    // ECL 102 / 0x4081B0 starts cancellation ANM 1 without freeing slots.
+    for (auto &bullet : m_bullets) {
+        if (!bullet.alive || bullet.cancelling) continue;
+        bullet.cancelling = true;
+        bullet.appearing = false;
+        bullet.animation.interrupt(1);
+        bullet.age = 0;
+    }
 }
 
 void LevelSimulation::advanceActors()
 {
-    for (std::size_t i = 0; i < m_enemies.size(); ++i) {
-        auto &enemy = m_enemies[i];
-        if (!enemy.alive) continue;
+    for (int slot = 0; slot < int(m_enemyBySlot.size()); ++slot) {
+        auto *entry = m_enemyBySlot[slot];
+        if (!entry || !entry->alive) continue;
+        auto &enemy = *entry;
         run(enemy, enemy.main);
         for (auto &thread : enemy.async)
             if (enemy.alive) run(enemy, thread);
         if (enemy.alive) move(enemy);
     }
-    for (auto &bullet : m_bullets)
-        if (bullet.alive) tickBullet(bullet);
+    for (int slot = 0; slot < kBulletSlots; ++slot)
+        if (auto *bullet = m_bulletBySlot[slot]; bullet && bullet->alive) tickBullet(*bullet);
     m_enemies.erase(std::remove_if(m_enemies.begin(), m_enemies.end(),
                                    [](const auto &enemy) { return !enemy.alive; }),
                     m_enemies.end());
+    std::sort(m_enemies.begin(), m_enemies.end(), [](const auto &a, const auto &b) {return a.slot < b.slot;});
+    m_enemyBySlot = {};
+    for (auto &enemy : m_enemies) m_enemyBySlot[enemy.slot] = &enemy;
     m_bullets.erase(std::remove_if(m_bullets.begin(), m_bullets.end(),
                                    [](const auto &bullet) { return !bullet.alive; }),
                     m_bullets.end());
+    m_bulletBySlot = {};
+    for (auto &bullet : m_bullets) m_bulletBySlot[bullet.slot] = &bullet;
 }
 
 } // namespace th95::scene

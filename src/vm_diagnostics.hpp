@@ -73,14 +73,15 @@ public:
         if (kind == Fault::None) return;
         std::lock_guard<std::mutex> lock(m_mutex);
         const Key key{kind, machine, script, opcode, offset, detail};
-        auto &entry = m_entries[key];
-        if (entry.count++ == 0) {
+        const auto inserted = m_entries.try_emplace(key);
+        auto &entry = inserted.first->second;
+        if (inserted.second) {
             entry.kind = kind;
             entry.script = script;
             entry.opcode = opcode;
             entry.offset = offset;
             entry.detail = detail;
-        }
+        } else ++entry.count;
     }
     std::vector<Diagnostic> snapshot() const
     {

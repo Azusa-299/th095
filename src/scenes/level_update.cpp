@@ -66,6 +66,7 @@ void LevelScene::openOutcome(bool success){
     m_resumeEffects=false;m_menuOpen=true;m_menuKind=success?MenuKind::Success:MenuKind::Failure;
     m_menuTicks=0;m_sim.paused=true;m_menuCapturePending=true;
     m_menuAction=MenuAction::None;m_menuExitTicks=0;
+    stampReplayResult();
     if(m_replayMode==ReplayMode::Play){
         // Retail sub_4288B0/sub_428E90 branch on dword_4BDEC8+288: replay
         // playback never opens the live pages (states 3/5). It opens states 7/9
@@ -338,11 +339,23 @@ LevelScene::Result LevelScene::stepGameplay(const platform::InputState &input)
         m_shotNotice.start(m_photo,m_sim.photoSuccess?33:34,320+m_sim.playerX,16+m_sim.playerY);
     }
     if(releasedShutter||!m_sim.shutterFrozen())m_world.update(backgroundScale);
-    syncVisuals();
+    syncVisuals(releasedShutter||!m_sim.shutterFrozen()?backgroundScale:0.0f);
     if(m_sim.outcomeReady()&&!m_menuOpen)openOutcome(m_sim.cleared&&!m_sim.dead);
     return m_result;
 }
-void LevelScene::syncCountdown(bool advanceAnimation){
+void LevelScene::advanceEntrance(){
+    if(!m_loaded)return;
+    // Front-end state 5 creates the scene before its timer-40 handoff. Only
+    // presentation advances here; ECL, replay input and simulation stay idle.
+    m_world.update(1.0f);
+    for(auto&animation:m_borders)animation.update();
+    for(auto&animation:m_leafMarks)animation.update();
+    m_intro.update();
+    syncCountdown(true);
+    m_playerVisual.update();
+    for(auto&animation:m_camera)animation.update();
+}
+void LevelScene::syncCountdown(bool advanceAnimation,float scale){
     const int ticks=std::max(0,int(m_sim.displayedRemaining));
     if(ticks==0)return;
     const int seconds=std::min(999,ticks/60);
@@ -353,7 +366,7 @@ void LevelScene::syncCountdown(bool advanceAnimation){
         auto&digit=m_timer[index];
         if(advanceAnimation){
             if(timerColor&&timerColor!=m_timerColor)digit.interrupt(timerColor);
-            digit.update();
+            digit.update(scale);
         }
         digit.setSprite(4+digits[index]);
     }
@@ -417,16 +430,20 @@ void LevelScene::syncLeafFlashes(){
     m_leafFlashes.erase(std::remove_if(m_leafFlashes.begin(),m_leafFlashes.end(),
         [](const format::AnmAnimation&flash){return !flash.alive();}),m_leafFlashes.end());
 }
-void LevelScene::syncVisuals(){
+void LevelScene::syncVisuals(float independentScale){
     syncLeafMarks();
     syncLeafFlashes();
-    if(m_seenCollisionEvent!=m_sim.collisionEvent){
+    const bool newCollision=m_seenCollisionEvent!=m_sim.collisionEvent;
+    if(newCollision){
         m_seenCollisionEvent=m_sim.collisionEvent;
         const float x=320+m_sim.collisionX,y=16+m_sim.collisionY;
-        m_deathFlash.start(m_bullet,289,x,y);
+        auto seed=m_sim.collisionSeed;
+        m_deathFlash.start(m_bullet,289,x,y,seed,true,m_sim.collisionAnimationScale);
+        seed=m_deathFlash.randomState();
         m_deathParticles.clear();m_deathParticles.reserve(32);
         for(unsigned i=0;i<32;++i){
-            format::AnmAnimation a;a.start(m_bullet,290,x,y,0x9E3779B9u*(i+1));
+            format::AnmAnimation a;a.start(m_bullet,290,x,y,seed,true,m_sim.collisionAnimationScale);
+            seed=a.randomState();
             m_deathParticles.push_back(std::move(a));
         }
     }
@@ -472,11 +489,14 @@ void LevelScene::syncVisuals(){
     // Retail retail routine advances visual interpolation every render/update
     // call using the fractional global scale. Do not accumulate integer
     // ticks: at 0.5/0.25 that produces visible two/four-frame holds.
-    m_deathFlash.update(m_sim.timeScale);
-    for(auto&a:m_deathParticles)a.update(m_sim.timeScale);
+    if(!newCollision&&independentScale>0){
+        m_deathFlash.update(independentScale);
+        for(auto&a:m_deathParticles)a.update(independentScale);
+    }
     // 0x41D460 owns 150 effect-manager slots for the bullet sparks.  When all
     // of them are busy the request is dropped and only the 294 explosion of
     // that bullet survives.
+    std::set<unsigned> newEntryRows;
     for(const auto&e:m_sim.effects()){
         if(e.script>=1000){
             if(e.script==1002){
@@ -493,7 +513,10 @@ void LevelScene::syncVisuals(){
             // manager with a zero position: the anim origin stays at the field
             // centre and the 384x448 sprite anchors (enm1 op65) put it over
             // (128,16,384,448). It never follows the boss.
-            if(row<2&&!it->rows[row].alive())it->rows[row].start(m_enemy,row,320,16);
+            if(row<2&&!it->rows[row].alive()){
+                it->rows[row].start(m_enemy,row,320,16,1,true,m_sim.timeScale);
+                newEntryRows.insert(e.follow*2+unsigned(row));
+            }
             continue;
         }
         Effect effect;effect.follow=e.follow;
@@ -511,6 +534,7 @@ void LevelScene::syncVisuals(){
             if(!e.enemyAnimation&&!e.initializedDuringUpdate)effect.animation.update();
             effect.skipFirstUpdate=e.initializedDuringUpdate;
             if(e.script==210){
+                effect.skipFirstUpdate=true;
                 // ECL 0x68 copies player +272 into ANM integer variable 10008
                 // (+312). ECL 0x72 initialises +272 to the scene time limit and
                 // it counts down, so the value is the remaining scene frames,
@@ -525,6 +549,7 @@ void LevelScene::syncVisuals(){
     for(auto&e:m_effects){
         if(e.skipFirstUpdate){e.skipFirstUpdate=false;continue;}
         if(e.animation.scriptId()==210){
+            if(independentScale<=0)continue;
             // Retail sub_415970 keeps the declaration streak (script 210) on the
             // enemy that declared the card: every tick it moves the animation
             // 7% of the remaining distance toward enemy position + (320,16), so
@@ -547,7 +572,7 @@ void LevelScene::syncVisuals(){
             e.animation.setOffset(320+i->x,16+i->y);
             const float scale=2*i->warning/std::max(1.0f,i->warningDuration);e.animation.setScale(scale,scale);
         }
-        e.animation.update(m_sim.timeScale);
+        e.animation.update(e.animation.scriptId()==210?independentScale:m_sim.timeScale);
     }
     m_effects.erase(std::remove_if(m_effects.begin(),m_effects.end(),[](const auto&e){return !e.animation.alive();}),m_effects.end());
     for(auto&e:m_entryEffects){
@@ -555,7 +580,8 @@ void LevelScene::syncVisuals(){
         if(i==m_sim.enemies().end()){e.rows[0]={};e.rows[1]={};continue;}
         // Background rows keep the field origin; they are not parented to the
         // boss that declared the card.
-        for(auto&a:e.rows)a.update();
+        if(independentScale>0)for(unsigned row=0;row<2;++row)
+            if(!newEntryRows.count(e.follow*2+row))e.rows[row].update(independentScale);
     }
     m_entryEffects.erase(std::remove_if(m_entryEffects.begin(),m_entryEffects.end(),[](const auto&e){return !e.rows[0].alive()&&!e.rows[1].alive();}),m_entryEffects.end());
     // Retail retail address keeps one bullet.anm script 295 anim per boss while
@@ -572,14 +598,9 @@ void LevelScene::syncVisuals(){
         it->second.setOffset(320+e.x,16+e.y);
         it->second.update(m_sim.timeScale);
     }
+    // The enemy ANM object lives in the simulation (level_sim_tick), because
+    // retail advances it per enemy inside the gameplay tick.
     std::set<unsigned> ids;
-    for(const auto&e:m_sim.enemies()){
-        ids.insert(e.id);auto&v=m_enemyVisuals[e.id];
-        if(v.script!=e.animation){v.animation.start(m_enemy,e.animation);v.script=e.animation;}
-        v.animation.setOffset(320+e.x,16+e.y);v.animation.update(m_sim.timeScale);
-    }
-    for(auto i=m_enemyVisuals.begin();i!=m_enemyVisuals.end();)if(!ids.count(i->first))i=m_enemyVisuals.erase(i);else ++i;
-    ids.clear();
     for(const auto&item:m_sim.chargeItems()){
         if(!item.id||item.age<4)continue;
         ids.insert(item.id);
@@ -602,7 +623,7 @@ void LevelScene::syncVisuals(){
     if(playerScript==5)m_playerVisual.setSprite(m_sim.playerAimSprite);
     for(auto&a:m_borders)a.update();
     m_intro.update();
-    syncCountdown(true);
+    syncCountdown(independentScale>0,independentScale);
     // retail routine creates only 22/23 for the ordinary reticle. Keep their own
     // fade, rotation and charge pulse instead of overwriting scale/alpha.
     if(m_sim.frames>60&&(m_sim.cameraState==0||m_sim.cameraState==3)){

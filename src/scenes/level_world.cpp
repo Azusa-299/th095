@@ -29,22 +29,32 @@ bool LevelWorld::load(Archive&a,IDirect3DDevice9*d,const char*stdName){
     if(dot!=std::string::npos)anmFile.replace(dot,std::string::npos,".anm");
     const auto*entry=a.find(stdFile.c_str());if(!entry)return false;const auto data=a.extract(*entry);
     if(!m_model.parse(data)||!m_texture.load(a,anmFile.c_str(),d))return false;
-    m_instances.clear();m_script.clear();m_renderType.clear();
+    m_instances.clear();m_script.clear();m_animations.clear();
     for(std::size_t p=u32(data,4);p+16<=data.size();p+=16){const auto object=u16(data,p);if(object==65535)break;if(object>=m_model.segments.size())return false;m_instances.push_back({object,{{f32(data,p+4),f32(data,p+8),f32(data,p+12)}}});}
     for(std::size_t p=u32(data,8);p+8<=data.size();){
         if(u32(data,p)==UINT32_MAX)break;
         const auto size=u16(data,p+6);if(size<8||p+size>data.size())return false;
         format::EclCommand c;c.time=u32(data,p);c.opcode=u16(data,p+4);c.offset=uint32_t(p-u32(data,8));c.args.assign(data.begin()+p+8,data.begin()+p+size);m_script.push_back(c);p+=size;
     }
-    for(int k=0;k<int(m_texture.scriptCount());++k){
-        int type=0;
-        if(const auto*s=m_texture.script(k))for(const auto&ins:*s)if(ins.opcode==67){type=int(ins.integer(0))&0xF;break;}
-        m_renderType.push_back(type);
-    }
     restart();return !m_instances.empty()&&!m_script.empty();
 }
-void LevelWorld::restart(){m_pc=0;m_clock=0;m_eye={{0,0,-100}};m_facing={{0,270,600}};m_up={{0,1,0}};m_fov=.5235988f;m_fogStart=240;m_fogEnd=800;m_eyeTween={};m_facingTween={};m_fogTween={};}
+void LevelWorld::restart(){
+    m_pc=0;m_clock=0;m_eye={{0,0,-100}};m_facing={{0,270,600}};m_up={{0,1,0}};m_fov=.5235988f;m_fogStart=240;m_fogEnd=800;m_fogColor=0xFF000000;m_eyeTween={};m_facingTween={};m_fogTween={};m_fogColorTween={};
+    m_cameraEffect=0;m_effectClock=0;m_cameraOffset={};
+    // 0x402C80 creates a VM for every STD record, not one VM per sprite.
+    m_animations.clear();m_animations.resize(m_model.segments.size());
+    for(std::size_t i=0;i<m_model.segments.size();++i){
+        for(const auto &record:m_model.segments[i].records){
+            format::AnmAnimation animation;
+            const auto script=m_texture.scriptIdAt(record.type&0xFFFFu);
+            if(script)animation.start(m_texture,*script);
+            m_animations[i].push_back(std::move(animation));
+        }
+    }
+}
 void LevelWorld::update(float scale){
+    // 0x402680 advances record VMs before the STD camera timeline.
+    for(auto &segment:m_animations)for(auto &animation:segment)animation.update(scale);
     const auto vec=[](const auto&c,int n){return Vec{{c.number(n),c.number(n+1),c.number(n+2)}};};
     for(int budget=0;budget<128&&m_pc<m_script.size();++budget){
         const auto&c=m_script[m_pc];if(c.time>std::floor(m_clock))break;++m_pc;
@@ -54,13 +64,54 @@ void LevelWorld::update(float scale){
         case 3:m_eyeTween={m_eye,vec(c,2),0,float(c.integer(0)),c.integer(1)};break;
         case 5:m_facingTween={m_facing,vec(c,2),0,float(c.integer(0)),c.integer(1)};break;
         case 7:m_fov=c.number(0);break;
-        case 8:m_fogStart=c.number(1);m_fogEnd=c.number(2);break;
-        case 9:m_fogTween={{{m_fogStart,m_fogEnd,0}},{{c.number(3),c.number(4),0}},0,float(c.integer(0)),c.integer(1)};break;
+        case 8:m_fogStart=c.number(1);m_fogEnd=c.number(2);m_fogColor=DWORD(c.integer(0));m_fogColorTween.to=m_fogColor;break;
+        case 9:m_fogTween={{{m_fogStart,m_fogEnd,0}},{{c.number(3),c.number(4),0}},0,float(c.integer(0)),c.integer(1)};
+               m_fogColorTween={m_fogColor,DWORD(c.integer(2)),0,float(c.integer(0)),c.integer(1)};break;
+        case 12:m_cameraEffect=c.integer(0);break;
+        case 10:m_eyeTween={m_eye,vec(c,5),0,float(c.integer(0)),c.integer(1),vec(c,2),vec(c,8),true};break;
+        case 11:m_facingTween={m_facing,vec(c,5),0,float(c.integer(0)),c.integer(1),vec(c,2),vec(c,8),true};break;
         default:break;
         }
     }
-    const auto tween=[&](Tween&t,Vec&value){if(t.duration<=0)return;t.time+=scale;float u=std::min(1.0f,t.time/t.duration);if(t.mode==1)u*=u;for(int i=0;i<3;++i)value[i]=t.from[i]+(t.to[i]-t.from[i])*u;};
-    tween(m_eyeTween,m_eye);tween(m_facingTween,m_facing);Vec fog{{m_fogStart,m_fogEnd,0}};tween(m_fogTween,fog);m_fogStart=fog[0];m_fogEnd=fog[1];m_clock+=scale;
+    const auto tween=[&](Tween&t,Vec&value){
+        if(t.duration<=0)return;
+        t.time+=scale;float u=std::min(1.0f,t.time/t.duration);
+        if(t.mode>=1&&t.mode<=3)u=std::pow(u,float(t.mode+1));
+        else if(t.mode>=4&&t.mode<=6)u=1-std::pow(1-u,float(t.mode-2));
+        for(int i=0;i<3;++i){
+            if(t.hermite){
+                const float a=(u-1)*(u-1)*(2*u+1),b=u*u*(3-2*u);
+                const float c=(1-u)*(1-u)*u,d=(u-1)*u*u;
+                value[i]=a*t.from[i]+b*t.to[i]+c*t.tangentFrom[i]+d*t.tangentTo[i];
+            }else value[i]=t.from[i]+(t.to[i]-t.from[i])*u;
+        }
+    };
+    tween(m_eyeTween,m_eye);tween(m_facingTween,m_facing);Vec fog{{m_fogStart,m_fogEnd,0}};tween(m_fogTween,fog);m_fogStart=fog[0];m_fogEnd=fog[1];
+    if(m_fogColorTween.duration>0){
+        m_fogColorTween.time+=scale;
+        float u=std::min(1.0f,m_fogColorTween.time/m_fogColorTween.duration);
+        if(m_fogColorTween.mode==1)u*=u;
+        DWORD color=0;
+        for(int shift=0;shift<32;shift+=8){
+            const double from=double((m_fogColorTween.from>>shift)&255);
+            const double to=double((m_fogColorTween.to>>shift)&255);
+            color|=DWORD(uint32_t(from+(to-from)*u))<<shift;
+        }
+        m_fogColor=color;
+    }
+    // 0x403440 opcode 12 drives the camera's extra eye offset and roll. The
+    // LookAt setup (0x425AA0) adds the offset to the eye only, not the target.
+    if(m_cameraEffect){
+        const float period=m_cameraEffect==3?4800.0f:m_cameraEffect==4?2048.0f:480.0f;
+        const float angle=(m_effectClock*3.1415927f+m_effectClock*3.1415927f)/period-3.1415927f;
+        const float s=std::sin(angle),c=std::cos(angle);
+        if(m_cameraEffect==1)m_cameraOffset[0]=s*40;
+        else if(m_cameraEffect==2){m_cameraOffset[0]=s*70;m_up[0]=-s*.1f;}
+        else if(m_cameraEffect==3){m_up[0]=s;m_up[2]=c;}
+        else if(m_cameraEffect==4){m_cameraOffset[0]=s*30;m_cameraOffset[2]=c*30;m_up[0]=-s*.1f;}
+        m_effectClock+=scale;if(int(m_effectClock)>=int(period))m_effectClock=0;
+    }
+    m_clock+=scale;
 }
 void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     if(!d)return;
@@ -69,8 +120,9 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     // point. Projection is PerspectiveFovLH(fov, 384/448, 30, 1800).
     // Everything is projected on the CPU into viewport space (128,16,384,448)
     // and drawn as XYZRHW quads, mirroring the original's CPU-projection path.
-    const Vec z=normalized(m_facing),x=normalized(cross(m_up,z)),y=cross(z,x);
-    D3DMATRIX view{};for(int i=0;i<3;++i){view.m[i][0]=x[i];view.m[i][1]=y[i];view.m[i][2]=z[i];}view._41=-dot(x,m_eye);view._42=-dot(y,m_eye);view._43=-dot(z,m_eye);view._44=1;
+    Vec eye=m_eye;for(int k=0;k<3;++k)eye[k]+=m_cameraOffset[k];
+    const Vec z=normalized(sub(m_facing,m_cameraOffset)),x=normalized(cross(m_up,z)),y=cross(z,x);
+    D3DMATRIX view{};for(int i=0;i<3;++i){view.m[i][0]=x[i];view.m[i][1]=y[i];view.m[i][2]=z[i];}view._41=-dot(x,eye);view._42=-dot(y,eye);view._43=-dot(z,eye);view._44=1;
     D3DMATRIX projection{};const float sy=1/std::tan(m_fov/2);projection._11=sy/(384.0f/448);projection._22=sy;projection._33=1800.0f/1770;projection._34=1;projection._43=-54000.0f/1770;
     D3DVIEWPORT9 saved{};d->GetViewport(&saved);const D3DVIEWPORT9 viewport{128,16,384,448,0,1};d->SetViewport(&viewport);
     D3DMATRIX identity{};identity._11=identity._22=identity._33=identity._44=1;
@@ -82,7 +134,7 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     fogValue(D3DRS_FOGEND,m_fogEnd);
     d->SetRenderState(D3DRS_FOGVERTEXMODE,D3DFOG_LINEAR);
     d->SetRenderState(D3DRS_FOGTABLEMODE,D3DFOG_NONE);
-    d->SetRenderState(D3DRS_FOGCOLOR,0xFF000000);
+    d->SetRenderState(D3DRS_FOGCOLOR,m_fogColor);
     d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);d->SetRenderState(D3DRS_ZENABLE,FALSE);d->SetRenderState(D3DRS_LIGHTING,FALSE);d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
     d->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);d->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
     d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);
@@ -129,18 +181,31 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     for(const auto&item:items) {
         const auto&i=m_instances[item.instance];
         const auto&r=m_model.segments[i.object].records[item.record];
-        const auto*s=m_texture.sprite(int(r.type));if(!s)continue;
-        const Vec center{{i.position[0]+r.x,i.position[1]+r.y,i.position[2]+r.z}};
+        const auto &animation=m_animations[i.object][item.record];
+        if(!animation.visible())continue;
+        const auto*s=m_texture.sprite(animation.spriteId());if(!s)continue;
+        const Vec center{{i.position[0]+r.x+animation.x(),i.position[1]+r.y+animation.y(),i.position[2]+r.z+animation.z()}};
         DWORD tint=0;
-        for(int shift=0;shift<32;shift+=8)tint|=std::min<DWORD>(255,255*((modulation>>shift)&255)/128)<<shift;
-        const float u=s->u/m_texture.pageWidth(s->page),v=s->v/m_texture.pageHeight(s->page),du=s->w/m_texture.pageWidth(s->page),dv=s->h/m_texture.pageHeight(s->page);
-        const int renderType=int(r.type)<int(m_renderType.size())?m_renderType[size_t(r.type)]:0;
+        for(int shift=0;shift<32;shift+=8)tint|=std::min<DWORD>(255,((animation.color()>>shift)&255)*((modulation>>shift)&255)/128)<<shift;
+        const float u=s->u/m_texture.pageWidth(s->page)+animation.scrollU(),v=s->v/m_texture.pageHeight(s->page)+animation.scrollV(),du=s->w/m_texture.pageWidth(s->page),dv=s->h/m_texture.pageHeight(s->page);
+        const int renderType=int(animation.renderMode());
         d->SetTexture(0,m_texture.pageTexture(s->page));
         if(renderType==8){
-            const float left=center[0]-r.width*.5f,right=center[0]+r.width*.5f;
-            const float nearEdge=center[1]-r.height*.5f,farEdge=center[1]+r.height*.5f;
-            const GroundVertex quad[]={{left,nearEdge,center[2],tint,u,v},{right,nearEdge,center[2],tint,u+du,v},
-                                       {left,farEdge,center[2],tint,u,v+dv},{right,farEdge,center[2],tint,u+du,v+dv}};
+            // 0x402F60 overrides scale from nonzero record dimensions; 0x440C10
+            // then applies all three ANM rotation axes before translation.
+            const float hw=(r.width!=0?r.width:s->w*animation.scaleX())*.5f;
+            const float hh=(r.height!=0?r.height:s->h*animation.scaleY())*.5f;
+            GroundVertex quad[]={{-hw,-hh,0,tint,u,v},{hw,-hh,0,tint,u+du,v},
+                                 {-hw,hh,0,tint,u,v+dv},{hw,hh,0,tint,u+du,v+dv}};
+            for(auto &q:quad){
+                const float cx=std::cos(animation.rotationX()),sx=std::sin(animation.rotationX());
+                const float cy=std::cos(animation.rotationY()),sy=std::sin(animation.rotationY());
+                const float cz=std::cos(animation.rotation()),sz=std::sin(animation.rotation());
+                const float ry=q.y*cx-q.z*sx,rz=q.y*sx+q.z*cx;
+                const float rx=q.x*cy+rz*sy;
+                q.z=-q.x*sy+rz*cy+center[2];
+                q.x=rx*cz-ry*sz+center[0];q.y=rx*sz+ry*cz+center[1];
+            }
             d->SetRenderState(D3DRS_FOGENABLE,TRUE);
             d->SetFVF(D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX1);
             d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(GroundVertex));
@@ -152,12 +217,19 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
             if(!project(center,c0)||c0.z<0||c0.z>1||!project({{center[0]+x[0],center[1]+x[1],center[2]+x[2]}},c1))continue;
             const Vec offset=sub(center,m_eye);
             const float distance=std::sqrt(dot(offset,offset));
-            if(distance>=m_fogEnd)continue;
-            const float fog=std::clamp((distance-m_fogStart)/(m_fogEnd-m_fogStart),0.0f,1.0f);
+            if(renderType==6&&distance>=m_fogEnd)continue;
+            const float fog=renderType==6?std::clamp((distance-m_fogStart)/(m_fogEnd-m_fogStart),0.0f,1.0f):0;
             DWORD color=0;
             for(int shift=0;shift<32;shift+=8){
                 const DWORD channel=(tint>>shift)&255;
-                color|=(shift==24?DWORD(float(channel)*(1-fog)):channel-DWORD(float(channel)*fog))<<shift;
+                // Alpha keeps fading out so the field behind shows through, but
+                // the colour channels blend towards the stage fog colour, which
+                // is not black on the daylight worlds.
+                if(shift==24)color|=DWORD(float(channel)*(1-fog))<<shift;
+                else{
+                    const DWORD target=(m_fogColor>>shift)&255;
+                    color|=DWORD(float(channel)*(1-fog)+float(target)*fog)<<shift;
+                }
             }
             const float dx=c1.x-c0.x,dy=c1.y-c0.y,dz=c1.z-c0.z;
             const float unit=std::sqrt(dx*dx+dy*dy+dz*dz);

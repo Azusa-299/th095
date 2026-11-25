@@ -15,6 +15,36 @@ void LevelSimulation::photograph()
     const float halfHeight = num::mul(photoHeight, .5f);
     photoTargets = 0;
     photoBullets = 0;
+    // 0x432DEE runs 0x4168D0 before the boss scan: it walks the whole enemy
+    // pool, skips the photo-target slot (control bit 1), the hidden/declaring
+    // flags and enemies outside the frozen rectangle, and leaves five charge
+    // items on every remaining target. 0x416D3F..0x416DAE are five
+    // PhotoItemManagerView::Spawn calls carrying the fixed white, red, green,
+    // blue and cyan tints, and each one takes the two global draws of 0x41D460.
+    static constexpr unsigned captureTints[] = {
+        0xFFFFFFFFu, 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFF00FFFFu};
+    int capturedEnemies = 0;
+    for (auto &enemy : m_enemies) {
+        if (!enemy.alive || enemy.boss || enemy.hidden || enemy.spawnCircle) continue;
+        if (num::sub(std::fabs(num::sub(enemy.x, cameraX)),
+                     num::mul(enemy.hitWidth, .5f)) > halfWidth ||
+            num::sub(std::fabs(num::sub(enemy.y, cameraY)),
+                     num::mul(enemy.hitHeight, .5f)) > halfHeight)
+            continue;
+        ++capturedEnemies;
+        // 0x4168D0 also redirects the enemy's main ECL context through
+        // 0x408DE0. This preserves its variables and return frames, resetting
+        // only the instruction pointer and the script/wait timers.
+        if (enemy.word10330 >= 0) {
+            enemy.main.script = enemy.word10330;
+            enemy.main.pc = 0;
+            enemy.main.time = 0;
+            enemy.main.wait = 0;
+        } else {
+            enemy.retirePhase = 1;
+        }
+        for (unsigned tint : captureTints) spawnChargeItem(enemy.x, enemy.y, tint);
+    }
     // Retail scores the shutter frame (0x407820 builds the list, 0x433140 scores
     // it) but erases the bullets later: the photo manager (0x42AD60 state 2)
     // runs 0x407C90 three frames after the release and then every frame, so the
@@ -51,7 +81,7 @@ void LevelSimulation::photograph()
         const Bullet &bullet = m_bullets[index];
         // 0x407820/0x407C90 test AABB overlap, not containment: the bullet box
         // (half size radius) only has to touch the shutter rectangle.
-        if (!bullet.alive) continue;
+        if (!bullet.alive || bullet.cancelling || (bullet.controlFlags & 0x10)) continue;
         if (num::sub(std::fabs(num::sub(bullet.x, cameraX)), bullet.radius) > halfWidth ||
             num::sub(std::fabs(num::sub(bullet.y, cameraY)), bullet.radius) > halfHeight)
             continue;
@@ -105,9 +135,9 @@ void LevelSimulation::photograph()
         carried = points;
         total += points;
     }
-    // 0x433140 passes the target count and captured-bullet count separately, but
-    // the shutter call passes zero for both: the retail record for this scene
-    // stores exactly the per-bullet sum (52 bullets -> 2480, no 170/10 terms).
+    // 0x432DCF/0x432DEE pass the laser and non-boss enemy capture counts to
+    // 0x433140. Each photographed non-boss contributes 170 before multipliers.
+    total += 170 * capturedEnemies + 10 * laserPhotoCount();
     // 0x433140 pays the empty-frame bonus only when exactly one of the two
     // frame flags is set; a frame holding both the player and a target gets no
     // bonus even when it contains no bullets.
@@ -156,6 +186,7 @@ void LevelSimulation::photograph()
     int64_t awarded64 = total - total % 10;
     if (awarded64 < INT32_MIN || awarded64 > INT32_MAX) awarded64 = 0;
     const int awarded = int(awarded64);
+    calculatedPhotoScore = awarded;
 
     ++attempts;
     if (photoSuccess) {
@@ -211,6 +242,8 @@ void LevelSimulation::photograph()
 
 void LevelSimulation::runShutterErase()
 {
+    // The laser manager's rectangle erasure precedes ordinary bullets.
+    eraseLasers();
     // 0x407C90 walks the bullet slots and erases every one whose box still
     // overlaps the frozen shutter rectangle (0x407820 uses the same AABB test).
     // Each bullet spawns explosion particle 294 and one tinted bullet.anm 288
@@ -226,7 +259,7 @@ void LevelSimulation::runShutterErase()
         0xFFFF1010u, 0xFF1010FFu, 0xFF10FF10u, 0xFF808010u};
     std::vector<Bullet *> erased;
     for (auto &bullet : m_bullets) {
-        if (!bullet.alive) continue;
+        if (!bullet.alive || bullet.cancelling || (bullet.controlFlags & 0x10)) continue;
         if (num::sub(std::fabs(num::sub(bullet.x, m_eraseX)), bullet.radius) > m_eraseHalfWidth ||
             num::sub(std::fabs(num::sub(bullet.y, m_eraseY)), bullet.radius) > m_eraseHalfHeight)
             continue;
@@ -244,16 +277,23 @@ void LevelSimulation::runShutterErase()
         const unsigned tint = tintIndex < int(std::size(bulletTints)) ? bulletTints[tintIndex] : overflowTint;
         EffectEvent burst{294, bullet.x, bullet.y, 0, tint};
         burst.shutterBurst = true;
-        m_pendingShutterBursts.push_back(burst);
-        const auto item = std::find_if(m_chargeItems.begin(), m_chargeItems.end(),
-                                       [](const auto &slot) { return slot.id == 0; });
-        if (item != m_chargeItems.end()) {
-            const float velocityX = num::mulAdd(unit(), 2.0f, -1.0f);
-            const float velocityY = num::mulAdd(unit(), 2.0f, 2.0f);
-            *item = {m_nextId++, tint, bullet.x, bullet.y, velocityX, velocityY};
-        }
+        m_pendingShutterBursts.push_back({burst, num::add(timeScale, timeScale)});
+        spawnChargeItem(bullet.x, bullet.y, tint);
         deactivateBullet(bullet);
     }
+}
+
+void LevelSimulation::spawnChargeItem(float x, float y, unsigned color)
+{
+    // PhotoItemManagerView::Spawn (0x407DA0): take the first idle slot, then
+    // draw the outward push from 0x41D460. The draws only happen when a slot was
+    // found, so a full table must not advance the stream.
+    const auto item = std::find_if(m_chargeItems.begin(), m_chargeItems.end(),
+                                   [](const auto &slot) { return slot.id == 0; });
+    if (item == m_chargeItems.end()) return;
+    const float velocityX = num::mulAdd(unit(), 2.0f, -1.0f);
+    const float velocityY = num::mulAdd(unit(), 2.0f, 2.0f);
+    *item = {m_nextId++, color, x, y, velocityX, velocityY};
 }
 
 void LevelSimulation::advanceChargeItems()

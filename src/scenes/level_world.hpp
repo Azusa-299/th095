@@ -25,15 +25,23 @@ public:
 private:
     using Vec=std::array<float,3>;
     struct Instance {unsigned object;Vec position;};
-    struct Tween {Vec from{},to{};float time=0,duration=0;int mode=0;};
+    struct Tween {Vec from{},to{};float time=0,duration=0;int mode=0;Vec tangentFrom{},tangentTo{};bool hermite=false;};
+    // Fog colour is an ARGB dword tweened one byte at a time (retail 0x403440
+    // keeps it beside the linear fog range and hands it to D3DRS_FOGCOLOR).
+    struct ColorTween {DWORD from=0,to=0;float time=0,duration=0;int mode=0;};
     format::AnmTexture m_texture;
     format::StdFile m_model;
     std::vector<Instance> m_instances;
-    std::vector<int> m_renderType;
+    std::vector<std::vector<format::AnmAnimation>> m_animations;
     std::vector<format::EclCommand> m_script;
     std::size_t m_pc=0;
     float m_clock=0,m_fov=.5235988f,m_fogStart=240,m_fogEnd=800;
+    DWORD m_fogColor=0xFF000000;
+    int m_cameraEffect=0;
+    float m_effectClock=0;
+    Vec m_cameraOffset{};
     Vec m_eye{{0,0,-100}},m_facing{{0,270,600}},m_up{{0,1,0}};
     Tween m_eyeTween,m_facingTween,m_fogTween;
+    ColorTween m_fogColorTween;
 };
 }
