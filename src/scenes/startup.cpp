@@ -20,7 +20,7 @@ int nextMissionId(int mission) {
 bool StartupScene::load(Archive &archive,IDirect3DDevice9 *device,const std::filesystem::path &bgmPath,
                         bool titleOnly,unsigned diagnosticLoadDelay,const std::filesystem::path &requestedScorePath)
 {
-    m_archive=&archive;m_device=device;m_bgmPath=bgmPath;
+    m_archive=&archive;m_device=device;m_bgmPath=bgmPath;m_missionPrepared=false;
     // The retail debug printer owns ascii.anm for the whole run; the fps
     // overlay is the only consumer here, so failing to mount it costs nothing
     // but the counter instead of the scene.
@@ -85,6 +85,7 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
             return;
         }
         if(m_title.consumeMissionSelect()) {
+            m_missionPrepared=false;
             m_missionSelect.setAssetDirectory(m_bgmPath.parent_path());
             if(m_missionSelect.load(*m_archive,m_device,&m_title.audio(),&m_profile)) {
                 m_title.enterMissionSelect();
@@ -96,13 +97,25 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
         }
     } else if(m_phase==Phase::MissionSelect) {
         m_title.update(deltaSeconds,{});
+        // Retail creates the game at state-5 timer 1, while the page remains
+        // alive until timer 40. Once loading finishes, its layer-0 VMs inherit
+        // the playfield viewport established by the gameplay background.
+        if(m_missionSelect.preparingMission()&&!m_missionPrepared) {
+            if(!m_level.load(*m_archive,m_device,m_missionSelect.selected(),&m_title.audio(),&m_profile)) {
+                m_phase=Phase::Failed;return;
+            }
+            m_missionPrepared=true;
+        } else if(m_missionPrepared)m_level.advanceEntrance();
         const auto result = m_missionSelect.update(input);
         if(result==MissionSelectScene::Result::ReturnToTitle) {
+            // Retail keeps lastSelectedGroup/Scene live while browsing; mirror
+            // that so saveOnExit persists the cursor position last seen.
+            m_profile.setSavedSelection(m_missionSelect.group(),m_missionSelect.missionIndex());
             m_title.leaveMissionSelect();
             m_phase = Phase::Title;
             log::print("info : Mission Select -> title\r\n");
         } else if(result==MissionSelectScene::Result::StartMission) {
-            if(m_level.load(*m_archive,m_device,m_missionSelect.selected(),&m_title.audio(),&m_profile)) {
+            if(m_missionPrepared) {
                 // Temporary testing cheat: the mission-select Konami code arms
                 // invulnerability for the mission it starts.
                 m_level.simulation().invulnerable=m_missionSelect.cheatInvulnerable();
@@ -121,10 +134,11 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
         // foreground renderer.
         m_title.update(deltaSeconds, {});
         // The mission page's 104/105 backgrounds outlive the state-5 switch for
-        // 60 ticks; keep advancing their fade-out as an overlay.
+        // 60 ticks; keep advancing their fade on the original ANM layers.
         if(m_missionSelect.overlayActive())m_missionSelect.update({});
         const auto result = m_level.update(input);
         if(result==LevelScene::Result::ReturnToMissionSelect) {
+            m_missionPrepared=false;
             // retail routine writes the container when the result menu leaves the
             // level; retail routine flushes the bestshot staged by retail routine first.
             if(!m_scorePath.empty()) {
@@ -145,6 +159,7 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
             const int current=m_level.mission();
             const int next=nextMissionId(current);
             if(next<0) {
+                m_missionPrepared=false;
                 // No further scene exists: fall back to the result menu's Select row.
                 if(!m_scorePath.empty()) {
                     m_profile.setSavedSelection(m_missionSelect.group(),m_missionSelect.missionIndex());
@@ -171,11 +186,23 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
             }
         } else if(result==LevelScene::Result::Failed)m_phase=Phase::Failed;
         else if(result==LevelScene::Result::ReturnToTitle) {
-            m_title.leaveMissionSelect();
             // A replay replaces the title track with the scene's cue; restore it.
             if(m_title.audio().load(*m_archive,m_bgmPath))m_title.audio().start();
+            if(m_level.playingReplay()) {
+                // Retail playback ends back on the replay list (title mode 2),
+                // not the main menu: reopen the forty-entry page, which restores
+                // the page/cursor of the slot that started the playback.
+                if(m_title.openReplayBrowser()) {
+                    log::print("info : replay -> replay list\r\n");
+                } else {
+                    m_title.leaveMissionSelect();
+                    log::print("error : replay list reopen failed; returning to title\r\n");
+                }
+            } else {
+                m_title.leaveMissionSelect();
+                log::print("info : LV1 -> title\r\n");
+            }
             m_phase = Phase::Title;
-            log::print("info : LV1 -> title\r\n");
         }
     }
     if(m_phase==Phase::Loading||m_phase==Phase::Title)
@@ -228,7 +255,17 @@ void StartupScene::drawFps(IDirect3DDevice9 *device)
 }
 void StartupScene::render(IDirect3DDevice9 *device)
 {
-    if(m_phase==Phase::Title||m_phase==Phase::MissionSelect) {
+    if(m_phase==Phase::MissionSelect&&m_missionPrepared) {
+        m_level.render(device,[this](IDirect3DDevice9 *target,int layer){
+            m_title.renderLayer(target,layer);
+            m_missionSelect.renderLayer(target,layer);
+        });
+        for(int layer=8;layer<=15;++layer) {
+            m_title.renderLayer(device,layer);
+            m_missionSelect.renderLayer(device,layer);
+        }
+    }
+    else if(m_phase==Phase::Title||m_phase==Phase::MissionSelect) {
         for(int layer=0;layer<=15;++layer) {
             m_title.renderLayer(device,layer);
             if(m_phase==Phase::MissionSelect||m_missionSelect.closing())m_missionSelect.renderLayer(device,layer);
@@ -237,8 +274,9 @@ void StartupScene::render(IDirect3DDevice9 *device)
     else if(m_phase==Phase::Level){
         m_level.render(device,[this](IDirect3DDevice9 *target,int layer){
             m_title.renderReplayEntranceLayer(target,layer);
+            m_missionSelect.renderOverlayLayer(target,layer);
         });
-        m_missionSelect.renderOverlay(device);
+        for(int layer=8;layer<=15;++layer)m_missionSelect.renderOverlayLayer(device,layer);
     }
     else if(m_logo.get())platform::drawQuad(device,m_logo.get(),0,0,640,480);
     if(m_phase==Phase::Loading||m_phase==Phase::Title)

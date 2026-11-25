@@ -119,6 +119,9 @@ bool MissionSelectScene::load(Archive &archive,IDirect3DDevice9 *device,platform
     }
     refreshNumbers();
     colorBackground(true);
+    // Retail calls UpdateSelectedSceneDetails during INITIALIZE, so the face and
+    // the preview comment start before the thirty tick page fade completes.
+    if(!refreshDetails())return false;
     m_loaded=true;m_result=Result::Running;
     log::print("info : Mission Select: original title/text ANMs, %d visible groups; read-only score profile\r\n",visibleGroups());
     return true;
@@ -129,8 +132,9 @@ void MissionSelectScene::refreshProfile() {
         for(int part=0;part<3;++part)
             m_ui[37+row*3+part].setEnabled(groupUnlocked()&&(part<2||m_profile.field(m_group*10+row,16)!=0));
     m_photoMission=-1;
-    refreshPhoto();
     refreshNumbers();
+    // The committed record may have changed the face, comment and colour.
+    refreshDetails();
 }
 void MissionSelectScene::highlight() {
     for(int row=0;row<kMissionCounts[m_group];++row)
@@ -215,6 +219,10 @@ bool MissionSelectScene::refreshDetails() {
         std::snprintf(name,sizeof(name),"fc%02db.anm",face);
         if(!m_faceText.load(*m_archive,name,m_device))return false;
         m_faceId=face;
+        // 0x15/0x16 label 5 hides the VM and stops it; label 4 is the reveal
+        // (alpha 0, wait ten ticks, fade in). Retail chains 5 into 4 when the
+        // asynchronous face upload completes, so the synchronous port must
+        // play 4 directly or the character stays invisible.
         m_ui[21].interrupt(4);m_ui[22].interrupt(4);
     }
     m_ui[20].interrupt(4);
@@ -306,10 +314,14 @@ bool MissionSelectScene::changeGroup(int direction) {
     }
     refreshNumbers();
     for(int id:{73,74,75})m_ui[id].interrupt(2);
+    // Retail refreshes the selected scene immediately on a group change, then
+    // re-creates the caption and reveals it with label 4 once its texture is
+    // ready. The port loads synchronously, so refreshDetails already jumped
+    // 0x14 to label 4; label 5 would hide it and stop the VM permanently.
+    if(!refreshDetails())return false;
     // The retail group change resets the input timer to 20; at tick 30
-    // the row highlight and selected mission are refreshed again.
+    // the row highlight is refreshed again.
     m_ticks=20;
-    m_ui[20].interrupt(5);
     colorBackground(false);
     return true;
 }
@@ -357,7 +369,7 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
         if(m_result==Result::StartMission) {
             // The level is already running underneath. Retail interrupted the
             // page backgrounds at state-5 timer 40, so their 60 tick fade-out
-            // keeps playing as an overlay above the mission.
+            // keeps playing on its original layers inside the mission.
             if(m_ticks>=100){m_loaded=false;m_closing=false;}
         } else if(m_result==Result::ReturnToTitle) {
             if(m_ticks>=60){m_loaded=false;m_closing=false;}
@@ -373,54 +385,9 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
     }
     if(m_result!=Result::Running)return m_result;
     const bool cheat=feedCheatCode(input);
-    // retail routine runs these toggles in the page body, before the 30 tick input
-    // gate that guards navigation.
-    if(input.showRate)m_showRate=!m_showRate;
-    if(input.lockBest)toggleLock();
-    if(m_ticks<30){++m_ticks;animate();return m_result;}
-    if(m_ticks==30) {
-        highlight();
-        if(!refreshDetails())m_result=Result::Failed;
-    }
-    if(m_ticks>=30) {
-        bool changed=false;
-        if(input.left!=input.right) {
-            const int direction=input.right?1:-1;
-            if(!changeGroup(direction))m_result=Result::Failed;
-            else if(m_audio)m_audio->playSelect();
-            changed=true;
-        } else if(groupUnlocked()&&((input.up||input.upRepeat)!=(input.down||input.downRepeat))) {
-            const int direction=(input.down||input.downRepeat)?1:-1;
-            auto &index=m_indices[m_group];index=(index+direction+kMissionCounts[m_group])%kMissionCounts[m_group];
-            highlight();refreshNumbers();
-            for(int id:{73,74,75})m_ui[id].interrupt(2);
-            if(!refreshDetails())m_result=Result::Failed;
-            else if(m_audio)m_audio->playSelect();
-            changed=true;
-        } else if(!cheat&&input.confirm&&groupUnlocked()&&selected()>=0) {
-            // Retail plays se 10 and requests interrupt 1 on most page elements
-            // immediately, but the 104/105 backgrounds are deliberately left
-            // running: state 5 holds the page for another 40 ticks.
-            if(m_audio)m_audio->playConfirm();
-            for(int i=0;i<int(m_ui.size());++i)
-                if(i!=104&&i!=105)m_ui[i].interrupt(1);
-            for(auto &a:m_comments)a.interrupt(1);
-            // Retail writes state-5's timer as zero, then the common scene tail
-            // advances it once on this same update. The closing branch checks
-            // after its increment, so this preserves the original handoff at
-            // timer 40.
-            m_closing=true;m_ticks=0;
-            changed=true;
-        }
-        if(!cheat&&input.cancel&&!changed) {
-            if(m_audio)m_audio->playCancel();
-            for(auto &a:m_ui)a.interrupt(1);
-            for(auto &a:m_comments)a.interrupt(1);
-            m_closing=true;m_ticks=0;m_result=Result::ReturnToTitle;
-        }
-    }
-    if(!m_closing&&m_commentTicks>=0) {
-        // retail routine reveals comment lines at ticks 8, 12 and 16.
+    // Retail runs BuildScenePreviewText every frame, independent of the thirty
+    // tick input gate, so the three lines appear at 8/12/16 during the fade.
+    if(m_commentTicks>=0) {
         for(int row=0;row<3;++row)if(m_commentTicks==8+row*4) {
             // Each retail line is rasterised only when its animation starts.
             // Preserve the other rows while their old text fades out.
@@ -434,30 +401,70 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
         }
         ++m_commentTicks;
     }
-    for(int id:{21,22,69})m_ui[id].setEnabled(!input.shiftHeld);
-    for(auto &comment:m_comments)comment.setEnabled(!input.shiftHeld);
+    if(m_ticks<30){++m_ticks;animate();return m_result;}
+    if(m_ticks==30)highlight();
+    // Retail handles these toggles after the 30 tick gate, not during the fade.
+    if(input.showRate)m_showRate=!m_showRate;
+    if(input.lockBest)toggleLock();
+    if(m_ticks>=30) {
+        bool confirmed=false;
+        if(input.left!=input.right) {
+            const int direction=input.right?1:-1;
+            if(!changeGroup(direction))m_result=Result::Failed;
+            else if(m_audio)m_audio->playSelect();
+        } else if(groupUnlocked()&&((input.up||input.upRepeat)!=(input.down||input.downRepeat))) {
+            const int direction=(input.down||input.downRepeat)?1:-1;
+            auto &index=m_indices[m_group];index=(index+direction+kMissionCounts[m_group])%kMissionCounts[m_group];
+            highlight();refreshNumbers();
+            for(int id:{73,74,75})m_ui[id].interrupt(2);
+            if(!refreshDetails())m_result=Result::Failed;
+            else if(m_audio)m_audio->playSelect();
+        } else if(!cheat&&input.confirm&&groupUnlocked()&&selected()>=0) {
+            // Retail plays se 10, plays label 6 on the chosen scene's two
+            // highlight scripts and leaves the score marker (0x27) running;
+            // every other page element fades with label 1. The 104/105
+            // backgrounds are deliberately left running: state 5 holds the
+            // page for another 40 ticks.
+            if(m_audio)m_audio->playConfirm();
+            // The highlight scripts are indexed by the row inside the group,
+            // not by the global mission id: the row VMs live at 37+row*3.
+            const int rowBase=37+missionIndex()*3;
+            for(int i=0;i<int(m_ui.size());++i)
+                if(i!=104&&i!=105&&(i<37||i>=37+kMissionCounts[m_group]*3))
+                    m_ui[i].interrupt(1);
+            m_ui[rowBase].interrupt(6);
+            m_ui[rowBase+1].interrupt(6);
+            for(auto &a:m_comments)a.interrupt(1);
+            // Retail writes state-5's timer as zero, then the common scene tail
+            // advances it once on this same update. The closing branch checks
+            // after its increment, so this preserves the original handoff at
+            // timer 40.
+            m_closing=true;m_ticks=0;
+            confirmed=true;
+        }
+        if(!cheat&&input.cancel&&!confirmed) {
+            if(m_audio)m_audio->playCancel();
+            for(auto &a:m_ui)a.interrupt(1);
+            for(auto &a:m_comments)a.interrupt(1);
+            m_closing=true;m_ticks=0;m_result=Result::ReturnToTitle;
+        }
+    }
+    for(int id:{21,22,69})m_ui[id].setEnabled(!input.skipHeld);
+    for(auto &comment:m_comments)comment.setEnabled(!input.skipHeld);
     ++m_ticks;animate();return m_result;
 }
 void MissionSelectScene::render(IDirect3DDevice9 *device) const {
     if(!m_loaded)return;
     for(int layer=0;layer<=15;++layer)renderLayer(device,layer);
 }
-void MissionSelectScene::renderOverlay(IDirect3DDevice9 *device) const {
+void MissionSelectScene::renderOverlayLayer(IDirect3DDevice9 *device,int layer) const {
     if(!overlayActive())return;
-    // Retail keeps updating and drawing the whole page container after the
-    // state-5 switch (sub_445E80 LABEL_81). Every handle was interrupted at
-    // confirm, so the logo (scripts 18/19/20) and the rows fade out over the
-    // first ticks of the mission while the 104/105 backgrounds are interrupted
-    // again at timer 40 and last until timer 100. The page's own ascii block is
-    // printed by the select state only and must not bleed into the mission.
-    // Scripts 104/105 are a 512x480 and a 128x480 pair.  Retail keeps the
-    // complete page container above the newly loaded level, so the fade also
-    // covers the two 128-pixel side gutters.
-    for(int layer=0;layer<=15;++layer) {
-        for(const auto &a:m_outgoing)if(a.layer()==layer)a.draw(device);
-        for(const auto &a:m_ui)if(a.layer()==layer)a.draw(device);
-        for(const auto &a:m_comments)if(a.layer()==layer)a.draw(device);
-    }
+    // Surviving page VMs retain their original ANM layers after the handoff.
+    // The layer-0 background pair is clipped by the gameplay field scissor
+    // and stays behind the gameplay sprites and HUD throughout its fade.
+    for(const auto &a:m_outgoing)if(a.layer()==layer)a.draw(device);
+    for(const auto &a:m_ui)if(a.layer()==layer)a.draw(device);
+    for(const auto &a:m_comments)if(a.layer()==layer)a.draw(device);
 }
 void MissionSelectScene::renderLayer(IDirect3DDevice9 *device,int layer) const {
     if(!m_loaded)return;
@@ -476,9 +483,9 @@ void MissionSelectScene::renderLayer(IDirect3DDevice9 *device,int layer) const {
     ascii(device,m_successText.data(),468.0f,48.0f,0xFFFFFFFF);
     ascii(device,m_highText.data(),242.0f,332.0f,0xFFFFFFFF);
     ascii(device,m_slowText.data(),242.0f,346.0f,0xFF80D0D0);
-    // Conditional rows: the S toggle reveals the last shot's rate at half
+    // Conditional rows: the S toggle reveals the last shot's rate at 0.75x
     // size, and the record's lock bit draws "L" on the photo's top corner.
-    if(m_showRate)ascii(device,m_rateText.data(),382.0f,285.0f,0xFFC0E0E0,0.5f);
-    if(m_profile.field(selected(),80)&2)ascii(device,"L",435.0f,124.0f,0xFFC0E0E0,0.5f);
+    if(m_showRate)ascii(device,m_rateText.data(),382.0f,285.0f,0xFFC0E0E0,0.75f);
+    if(m_profile.field(selected(),80)&2)ascii(device,"L",435.0f,124.0f,0xFFC0E0E0,0.75f);
 }
 } // namespace th95::scene

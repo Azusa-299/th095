@@ -44,7 +44,7 @@ private:
     format::ScoreProfile m_profile;
     Phase m_phase=Phase::Presentation;
     unsigned m_loadingFrames=0,m_titleFrames=0,m_diagnosticLoadDelay=0;
-    bool m_loadingPresented=false;
+    bool m_loadingPresented=false,m_missionPrepared=false;
     // The counter itself lives in FpsMeter (0x424720); this is the ascii.anm
     // atlas 0x423790 prints with.
     format::AnmTexture m_ascii;

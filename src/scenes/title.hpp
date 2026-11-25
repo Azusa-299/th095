@@ -123,11 +123,13 @@ private:
     std::filesystem::path m_replayPath,m_pendingReplayPath,m_dataDirectory;
     int m_replayPage=0,m_replayCursor=0,m_replayTicks=0,m_replayRemember=0;
     int m_replayStartDelay=0;
+    // Retail keeps 104/105 on screen while their interrupt-1 fade-out runs.
+    int m_replayCloseTicks=-1;
     bool m_replayEntrance=false;
     bool m_replayActive=false,m_asciiReady=false;
     IDirect3DDevice9 *m_device=nullptr;
     int m_menuDelay=0;
-    int m_selected=0, m_frames=0, m_repeat=0;
+    int m_selected=0, m_frames=0;
     int m_prepareStage=0;
     double m_statusSeconds=0;
     bool m_quit=false, m_active=false, m_started=false, m_startLevel=false;

@@ -227,15 +227,17 @@ bool OptionScene::update(const OptionInput &input)
             }
             m_lastKey = (key >= 0 && key < OptionInput::kNoKey)
                             ? key : OptionInput::kNoKey;
-            // Confirm (0x1002) takes priority over cancel (9) and is silent
-            // on rows 0..5; cancel always plays se 11. Only row 6 exits,
-            // and the shared exit path plays se 11 once more.
-            if (input.confirm) {
-                if (m_selected == 6) returned = exitToTitle();
-            } else if (input.cancel) {
-                m_audio->playCancel();
-                if (m_selected == 6) returned = exitToTitle();
-            }
+        }
+        // Retail checks ENTER/cancel after the cursor-move branch, so moving
+        // and confirming on the same tick both apply.
+        // Confirm (0x1002) takes priority over cancel (9) and is silent on
+        // rows 0..5; cancel always plays se 11. Only row 6 exits, and the
+        // shared exit path plays se 11 once more.
+        if (input.confirm) {
+            if (m_selected == 6) returned = exitToTitle();
+        } else if (input.cancel) {
+            m_audio->playCancel();
+            if (m_selected == 6) returned = exitToTitle();
         }
     }
     animate();

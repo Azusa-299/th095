@@ -137,6 +137,7 @@ bool TitleScene::openReplayBrowser()
     m_pendingReplayPath.clear();
     m_replayStartDelay=0;
     m_replayEntrance=false;
+    m_replayCloseTicks=-1;
     const int scripts[4]={104,105,31,71};
     for(int i=0;i<4;++i)
         if(!m_replayBackground[std::size_t(i)].start(m_title,scripts[i],scripts[i]==105?512.0f:0.0f))return false;
@@ -156,6 +157,7 @@ void TitleScene::queueReplayPlayback(const std::filesystem::path &path)
     m_pendingReplayPath=path;
     m_replayStartDelay=40;
     m_replayActive=false;
+    m_replayCloseTicks=-1;
 }
 
 void TitleScene::renderReplayEntranceLayer(IDirect3DDevice9 *device,int layer) const
@@ -192,6 +194,7 @@ void TitleScene::updateReplayBrowser(const platform::InputState &input)
         m_audio.playEffect(11);
         m_replayActive=false;
         for(auto &a:m_replayBackground)a.interrupt(1);
+        m_replayCloseTicks=0;
         returnFromHelp();
     }
 }
@@ -251,7 +254,7 @@ void TitleScene::returnFromHelp()
     for(auto &a:m_particles)if(a.spriteId()==19||a.spriteId()==20)a.interrupt(2);
     m_versionAnimation.interrupt(2);
     for(int i=0;i<18;++i)m_menuAnimations[i].start(m_title,i,64.0f,130.0f+38.0f*(i%6));
-    m_menuDelay=30;m_repeat=0;
+    m_menuDelay=30;
 }
 void TitleScene::enterMissionSelect()
 {
@@ -377,23 +380,27 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
     } else {
         updateHelp({}); // Retire Help panels while the title fades back in.
         if(m_active&&!m_inMissionSelect&&!m_replayEntrance&&m_menuDelay==0) {
-            const bool up=platformInput.upHeld;
-            const bool down=platformInput.downHeld;
-            const int direction=up&&!down?-1:down&&!up?1:0;
-            const bool move=platformInput.up||platformInput.down||(direction&&m_repeat>=25&&(m_repeat-25)%5==0);
-            if(direction){if(move){select(m_selected+direction);m_audio.playSelect();}++m_repeat;}else m_repeat=0;
+            // Retail uses the shared menu repeat masks: the pressed edge moves
+            // immediately, then the platform's 26/8 cadence takes over.
+            int target=m_selected;
+            if(platformInput.up||platformInput.upRepeat)--target;
+            if(platformInput.down||platformInput.downRepeat)++target;
+            target=(target+kItemCount)%kItemCount;
+            if(target!=m_selected){select(target);m_audio.playSelect();}
             if(cancel){m_audio.playCancel();if(m_selected==5)m_quit=true;else select(5);}
             else if(confirm)activate();
         }
     }
     if(++m_frames==30){m_active=true;select(0);}
+    if(m_replayCloseTicks>=0&&++m_replayCloseTicks>=60)m_replayCloseTicks=-1;
     for(auto &a:m_background)a.update();
     for(auto &a:m_replayBackground)a.update();
     for(auto &a:m_menuAnimations)a.update();
     m_versionAnimation.update();
     for(auto &a:m_particles)a.update();
     m_particles.erase(std::remove_if(m_particles.begin(),m_particles.end(),[](const auto &a){return !a.alive();}),m_particles.end());
-    if((!m_replayEntrance||m_replayStartDelay>0)&&m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
+    // Retail spawns one 0x1c sprite every five frames in every front-end state.
+    if(m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
     if(fadeReplayEntrance){
         for(auto &animation:m_replayBackground)animation.interrupt(1);
         for(auto &animation:m_background)animation.interrupt(1);
@@ -409,7 +416,7 @@ void TitleScene::render(IDirect3DDevice9 *device)
 void TitleScene::renderLayer(IDirect3DDevice9 *device,int layer)
 {
     for(const auto &a:m_background)if(a.layer()==layer)a.draw(device);
-    if(m_replayActive||m_replayStartDelay>0){
+    if(m_replayActive||m_replayStartDelay>0||m_replayCloseTicks>=0){
         for(const auto &a:m_replayBackground)if(a.layer()==layer)a.draw(device);
         if(layer==15&&m_replayActive)drawReplayBrowser(device);
     }

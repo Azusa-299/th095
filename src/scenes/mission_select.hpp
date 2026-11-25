@@ -35,10 +35,12 @@ public:
     int captionId() const {return groupUnlocked()?definition().caption:-(m_group+1);}
     bool loaded() const {return m_loaded;}
     bool closing() const {return m_closing;}
-    // After the state-5 switch the page keeps drawing its fading animations
-    // (logo/rows/104/105 backgrounds) inside the playfield for 60 ticks.
+    // State 5 prepares gameplay while the page waits for its timer-40 handoff.
+    bool preparingMission() const {return m_loaded&&m_closing&&m_result==Result::Running;}
+    // After the state-5 switch surviving page animations retain their ANM
+    // layers; the layer-0 backgrounds fade inside the playfield for 60 ticks.
     bool overlayActive() const {return m_loaded&&m_closing&&m_result==Result::StartMission;}
-    void renderOverlay(IDirect3DDevice9 *device) const;
+    void renderOverlayLayer(IDirect3DDevice9 *device,int layer) const;
     void resume() {m_result=Result::Running;m_ticks=0;}
     // Follows the success page's "next" row: the list must come back on the
     // scene that was started, not on the one that was just cleared.
