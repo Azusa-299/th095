@@ -2,18 +2,7 @@
 
 当前处于测试还原阶段
 
-C++17 / Win32 / Direct3D 9 的原生移植：以原版 `th095.exe` 的运行行为为准，直接读取原版 DAT，不修改或重新打包原版资源。当前已接入启动、标题、Help、Mission Select、Music Room、Option、成绩与录像，以及六个 LV1 场景的照片、弹幕、碰撞、退场及结算画面。
-
-## 未完成
-
-- [] lv2 场景的照片、弹幕、碰撞、退场及结算画面等等问题修复
-- [] lv2 以及后续 lv 关卡实现
-- [ ] LV1 录像画面的逐像素对照，含入场、瞄准、照片和结算
-- [] option 以及及其窗口功能未完全审计
-- [] 进入scene是入场动画背景有异常
-- [] 敌人行为，弹幕，某些贴图效果未审计
-- [] 主页面挂机显示zun录像功能
-- [] 其他未知问题
+C++17 / Win32 / Direct3D 9 的原生移植：以原版 `th095.exe` 的运行行为为准，直接读取原版 DAT，不修改或重新打包原版资源。当前已接入启动、标题、Help、Mission Select、Music Room、Option、成绩与录像，以及六个 LV1 场景的照片、弹幕、碰撞、退场及结算画面；LV2-1 已通过原版逐 tick 对照。
 
 ## 启动
 
@@ -104,24 +93,3 @@ CTest 在配置时发现 `build/th095.dat` / `build/th095c.dat` 才添加相应�
 `--smoke-test` 运行约 12 秒，保存两张 PNG，要求截图成功且 BGM 设备播放位置推进后才返回成功。它验证提交到音频设备，不代替实际试听，也没有覆盖约 96 秒后的音乐循环边界。
 
 `--startup-test` 默认不加延迟，保存六个启动/加载/标题画面检查点，并检查启动期间静音、进入标题后 BGM 设备位置推进。只有显式传入 `--slow-loading` 才额外模拟 90 tick 慢速读取。日文默认启动和中文显式慢速检查均已通过；记录与截图位于对应输出目录。原版同帧对照、完整启动配置和失败提示尚待完成，详见启动记录。
-
-## 分析与后续工作
-
-- [符卡宣言蓝色墨迹背景还原依据](docs/spell-banner-backdrop.md)
-- [AI/开发者项目交接说明](docs/ai-handoff.md)
-- [本次标题修复依据与验证记录](docs/title-recovery.md)
-- [启动动画逆向依据与验证记录](docs/startup-animation.md)
-- [逆向分析记录](docs/th095-reverse-analysis.md)
-- [原版运行基准首轮记录](docs/reference-baseline.md)
-- [回放容器与载荷解密参数](docs/replay-format.md)
-- [录像链路：录制、保存、浏览、播放](docs/replay-pipeline.md)
-- [首页挂机演示（attract / demo 回放）](docs/demo-playback.md)
-- [分数文件容器](docs/score-file.md)
-- [Help 界面依据与实现](docs/help-screen.md)
-- [Mission Select 依据与实现](docs/mission-select.md)
-- [Music Room 依据与实现](docs/music-room.md)
-- [Option 依据与实现](docs/option-screen.md)
-- [bestshot 照片格式证据](docs/bestshot-format.md)
-- [面向 Emscripten 的平台/核心边界](docs/port-architecture.md)
-- [`th095.cfg` 200 字节配置](docs/th095-cfg.md)
-- [移植路线图与任务清单](docs/th095-replication-plan.md)

@@ -8,9 +8,11 @@ metadata:
 # TH095 关卡添加与录像对齐
 
 在本项目中新增 LV2 及后续关卡时，目标是行为复刻一致。不要复制一份
-`LevelScene`，也不要用“能通关”或“最终分数相同”证明录像一致。录像只保存输入和
-初始 seed；一旦某个 tick 的状态或 RNG 顺序不同，后续输入会在错误状态上继续执行，
-最终必然可能分叉。
+`LevelScene`，也不要用“能通关”或“最终分数相同”证明录像一致。录像文件包含场景信息、
+配置快照、初始 seed、输入流、每 30 tick 记录的 FPS trailer，以及保存结果的时间戳、
+分数、慢速率和 USER 元数据；其中真正驱动逻辑的是场景/配置、seed 和输入流，FPS
+trailer 还应保持格式和运行时记录语义一致。只要某个 tick 的状态或 RNG 顺序不同，
+后续输入就会在错误状态上继续执行，最终可能分叉。
 
 ## 必须先读的文件
 
@@ -70,7 +72,7 @@ python tools\anm_inspect.py build\audit-lv2\enm3.anm --ids-only
 在 `scene_table.cpp` 登记每个场景，并确认：
 
 - global id、level、scene 三者一致；
-- `sceneCount` 和 `sceneOffsets` 覆盖新场景；
+- `sceneCount`、内部场景偏移表和场景条目数组覆盖新场景；
 - `mission_data.hpp` 的照片数、caption 和背景索引正确；
 - `LevelProfile` 能从该 id 解析出完整资源。
 
@@ -110,11 +112,113 @@ trace 的 `summary` 必须满足：
 任何 unsupported opcode、variable、missing service、unresolved jump 或
 budget exhaustion 都是未完成状态，不能进入“视觉对齐”阶段。
 
+### 5. 验证录像保存流程
+
+新增关卡不能只验证“读取已有录像”。还必须验证现场游玩结束后保存录像的行为，
+因为保存时机、header 字段和压缩容器错误会导致录像列表能显示但无法可靠回放。
+
+至少检查以下项目：
+
+- 结果页打开时才写入 timestamp 和 score；回放模式不修改成绩存档或写入新录像；
+- 录制过程中每个逻辑 tick 写入 held、pressed、released 三个 little-endian `u16`，
+  并在第 0、30、60……个 tick 写入 FPS trailer；
+- `inputLength`、`trailerLength`、decoded body size 和 compressed payload size
+  与实际数据一致；
+- 文件名、槽位覆盖、录像名的八字节空格填充、保存后重新扫描列表均与原版一致；
+- body header 中的 scene、level、scene index、seed、config、timestamp、score、
+  slow rate 和输入/ trailer 长度字段位置正确；
+- LZSS 编码、两轮 XOR 加密、`t95r` 容器头以及两个 USER 块均可被原版和复刻版读取；
+- 保存出的录像重新加载后，场景、seed、输入 tick 数、输入三元组和 trailer 完全一致，
+  并重新通过完整 `--replay-trace` 回放。
+
+行为对齐时应区分两类字段：scene、level、scene index、seed、config、输入流和
+trailer 是回放驱动或格式完整性字段；timestamp、score、slow rate、录像名和 USER
+块是保存结果字段。后者不要求每次运行字节相同，但必须符合原版的写入时机、布局和
+解码结果。若录像 header 中携带了会影响逻辑的 config，回放加载流程必须将其应用到
+运行时，而不能只读取 seed。
+
+建议至少执行一次“录制—保存—重新扫描—重新加载—完整回放”的闭环测试，并保留：
+
+- 原始录制输入和保存后的 `.rpy`；
+- 保存前后的 header、input、trailer 和 USER 块解析结果；
+- 重放 trace 及第一处分歧报告；
+- 与原版保存文件的结构差异报告。
+
+### 6. 创建 replay frames 进行视觉对照
+
+逻辑 trace 通过后，再使用固定检查点生成复刻版截图。截图对照不能替代逐 tick
+trace；它用于定位模拟状态已经一致但绘制顺序、ANM、遮罩、世界摄像机或结果页仍有
+差异的情况。
+
+复刻版使用无窗口 trace 和有窗口截图两条路径分别验证：
+
+```powershell
+cmake --build build/lv1-audit-ctest --config Release -j 6
+$game = './build/lv1-audit-ctest/th95.exe'
+$replay = 'build/replay/th95_01.rpy'
+$archive = 'build/th095.dat'
+& $game --replay-trace $replay build/lv1-audit-ctest/visual-check.jsonl $archive
+& $game --replay-frames $replay build/lv1-replay-frames-local $archive
+```
+
+此例假设已配置独立的构建目录。从仓库根目录运行；其他构建目录应同步替换路径，
+而不是混用旧 EXE。`--replay-frames` 需要可用的 Direct3D 设备。它按零基录像输入序号
+输出 `<tick>.png`，并在结算显示第 60 帧输出 `result.png`。可用环境变量
+`TH95_REPLAY_CHECKPOINTS=0,60,120,240,...` 指定该场景的零基 tick；未指定时保留
+LV1-1 的默认数组。`tools/level_visual_audit.py` 可根据 trace 的首个、第二个和最后
+一个快门事件生成检查点，再驱动原版与复刻版采样。失败或未结算的样本不要套用成功页取图条件。
+
+原版 GUI 采样必须串行运行，避免多个实例互相退出。复测画面时，可在新的输出目录用
+`--retail-captures <已有目录>` 复用原版 PNG；工具会检查录像、DAT 的 SHA-256 和检查点，
+不匹配即失败。完整 trace 的最后一个输入没有后继 input callback，应在 `0x420981`
+（帧绘制完成后）采集；priority-3 的 Replay draw 回调仍早于倒计时最终写回。
+
+每个关卡至少固定以下类型的检查点，并在原版与复刻版使用相同 tick：
+
+- 入场首帧、玩家进入可操作状态和首次攻击前；
+- 瞄准中的稳定帧、快门释放帧、闪光首帧和闪光结束帧；
+- 第二次及最后一次快门前后；
+- 退场特效、结算页打开和结算页稳定帧；
+- 失败、碰撞或录像输入耗尽等特殊路径（若该录像覆盖）。
+
+在独立数据目录运行原版，从 Replay 浏览器加载同一份录像。记录两边的可执行文件版本、
+录像和 DAT 的 SHA-256、相关配置、截图文件名和采样阶段。用调试器观察原版输入游标，
+把截图对到该输入处理后的渲染帧，而不是按文件名或录像播放秒数猜测。结算稳定帧按结果
+页打开后的显示帧数配对。保留原始截图，比较时统一使用不含窗口边框的 640×480 RGB
+图像；尺寸不匹配时先重采，不用缩放掩盖差异。
+
+建议为每个检查点生成三联图或四联图：原版、复刻版、绝对差分，以及放大后的差分。
+至少报告以下区域的 RGB 平均绝对误差，并保留原始图片：
+
+- 全屏；
+- 可玩区域（通常为 `x=128..511`、`y=16..463`）；
+- 照片内框；
+- 结算背景和最佳照片缩略图区域；
+- HUD、遮罩和闪光覆盖区域。
+
+误差用未放大的差分计算，范围是 0–255。需要定位局部差异时，按相同方法切出照片、
+缩略图或 HUD 并记录裁剪坐标。平均误差降低不代表画面完全相同。
+
+差异分析顺序应为：先确认两版截图对应同一逻辑 tick，再确认模拟 trace 的状态一致，
+最后按“世界/STD 摄像机 → ANM 脚本和 layer → 遮罩/滤镜 → HUD → 照片和结算页”的
+顺序定位。若差异只出现在结果页缩略图、滤镜或入口动画，不应回写玩家、敌机或 RNG
+模拟逻辑。
+
+视觉对照目录至少应包含：
+
+- 原版截图和复刻版截图；
+- 检查点清单及对应 tick；
+- 三联图/四联图；
+- 每个区域的误差统计；
+- 仍未解释的差异及下一步观测点。
+
 ## 录像不分叉验收
 
 ### 比较顺序
 
 对原版基线和复刻版 trace 从 tick 0 开始逐行比较，第一处分歧比最后的分数更重要。
+如果比较的是保存后的录像，先分别解析容器和 decoded body，再比较语义字段；不要把
+timestamp、USER 块或压缩后的字节差异直接当作模拟分歧。
 至少比较以下字段：
 
 1. 输入：held、pressed、released。
@@ -145,7 +249,9 @@ budget exhaustion 都是未完成状态，不能进入“视觉对齐”阶段�
 
 关卡只有同时满足以下条件，才能标记为“录像对齐”：
 
-- 原版和复刻版使用相同 replay header、seed 和输入流；
+- 原版和复刻版的场景、配置、seed、输入流和 trailer 语义一致；
+- 保存结果的 timestamp、score、slow rate、录像名、USER 块和容器字段符合原版写入
+  时机与布局；允许运行时间不同造成 timestamp 等元数据值不同；
 - 全部输入 tick 被消费，没有提前结束或额外等待；
 - 首次分歧不存在，或每个允许的浮点字段都在事先写明的容差内；
 - 所有快门、照片结果、碰撞、符卡、boss 退场和结算 tick 一致；
