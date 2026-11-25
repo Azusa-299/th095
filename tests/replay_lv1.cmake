@@ -44,8 +44,12 @@ expect_json("${header}" 29440 recordedScore)
 list(GET rows 1 entrance_tick_zero)
 list(GET rows 2 entrance_tick_one)
 list(GET rows 3 entrance_tick_two)
-expect_json("${entrance_tick_zero}" 0 requiredPhotos)
-expect_json("${entrance_tick_one}" 0 requiredPhotos)
+# Retail leaves the requirement at zero until ECL opcode 141 runs on the first
+# VM tick. The port seeds it from the mission table before the tick so the leaf
+# marks and HUD are correct on frame zero (docs/level-module-architecture.md);
+# opcode 141 then confirms the same value.
+expect_json("${entrance_tick_zero}" 3 requiredPhotos)
+expect_json("${entrance_tick_one}" 3 requiredPhotos)
 expect_json("${entrance_tick_two}" 3 requiredPhotos)
 
 function(expect_shot tick bullets points before after seed)

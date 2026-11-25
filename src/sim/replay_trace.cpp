@@ -50,7 +50,8 @@ void writeTick(std::ostream &out, std::size_t index, const format::ReplayTick &i
     out << ",\"remaining\":";
     number(out, simulation.remaining);
     out << ",\"enemyCount\":" << simulation.enemies().size()
-        << ",\"bulletCount\":" << simulation.bullets().size()
+        << ",\"bulletCount\":" << simulation.bulletCount()
+        << ",\"lasers\":" << simulation.lasers().size()
         << ",\"shutterFlashAlpha\":" << simulation.shutterFlashAlpha()
         << ",\"score\":" << simulation.score
         << ",\"photos\":" << simulation.photos << ",\"requiredPhotos\":" << simulation.requiredPhotos
@@ -92,15 +93,60 @@ void writeTick(std::ostream &out, std::size_t index, const format::ReplayTick &i
         }
         out << ']';
     }
-    for (const auto &enemy : simulation.enemies()) {
-        if (!enemy.alive || !enemy.boss) continue;
+    if (const char *range = std::getenv("TH95_REPLAY_ENTITY_TRACE")) {
+        int begin = 0, end = 0;
+        if (std::sscanf(range, "%d:%d", &begin, &end) == 2 &&
+            int(index) >= begin && int(index) <= end) {
+            out << ",\"playerSpeedScale\":" << simulation.playerSpeedScale();
+            out << ",\"bulletState\":[";
+            bool first = true;
+            for (const auto &b : simulation.bullets()) {
+                if (!first) out << ',';
+                first = false;
+                out << '[' << b.slot << ',' << b.x << ',' << b.y << ',' << b.vx << ',' << b.vy
+                    << ',' << b.angle << ',' << b.speed << ',' << b.type << ',' << b.color
+                    << ',' << b.extension << ',' << b.flags << ',' << b.appearing << ','
+                    << b.cancelling << ',' << b.animation.scriptId() << ',' << b.animation.spriteId() << ']';
+            }
+            out << "],\"enemyState\":[";
+            first = true;
+            for (const auto &e : simulation.enemies()) {
+                if (!first) out << ',';
+                first = false;
+                out << '[' << e.id << ',' << e.x << ',' << e.y << ',' << e.vx << ',' << e.vy
+                    << ',' << e.angle << ',' << e.moveMode << ',' << e.moveTime << ','
+                    << e.moveDuration << ',' << e.startX << ',' << e.startY << ','
+                    << e.deltaX << ',' << e.deltaY << ',' << e.main.script << ',' << e.main.time
+                    << ',' << e.slot << ',' << e.boss << ',' << e.photoTargetSlot
+                    << ',' << e.main.callback << ",[";
+                for (std::size_t thread = 0; thread < e.async.size(); ++thread) {
+                    if (thread) out << ',';
+                    out << '[' << e.async[thread].script << ',' << e.async[thread].callback << ']';
+                }
+                out << "]]";
+            }
+            out << "],\"independentState\":[";
+            first = true;
+            for (const auto &entry : simulation.independentAnimations()) {
+                if (!first) out << ',';
+                first = false;
+                out << '[' << entry.id << ',' << entry.animation.scriptId() << ','
+                    << entry.animation.scriptTime() << ',' << entry.animation.burst().active << ']';
+            }
+            out << ']';
+        }
+    }
+    // Retail's trace sampling reads photoTargets[0] (+0x26AE00) for the boss
+    // field, so the port has to resolve the registered slot rather than the
+    // first enemy carrying the boss flag.
+    if (const auto *target = simulation.photoTarget(0)) {
         out << ",\"boss\":";
-        position(out, enemy.x, enemy.y);
-        break;
+        position(out, target->x, target->y);
     }
     if (shutter) {
         out << ",\"shutter\":{\"success\":" << simulation.photoSuccess
-            << ",\"score\":" << simulation.lastPhotoScore
+            << ",\"score\":" << simulation.calculatedPhotoScore
+            << ",\"savedScore\":" << simulation.lastPhotoScore
             << ",\"targets\":" << simulation.photoTargets
             << ",\"bullets\":" << simulation.photoBullets << ",\"size\":";
         position(out, simulation.photoWidth, simulation.photoHeight);
@@ -111,7 +157,8 @@ void writeTick(std::ostream &out, std::size_t index, const format::ReplayTick &i
     if (collision) {
         const auto &source = simulation.collisionSource();
         out << ",\"collision\":{\"kind\":\""
-            << (source.kind == LevelSimulation::CollisionKind::Bullet ? "bullet" : "enemy")
+            << (source.kind == LevelSimulation::CollisionKind::Bullet ? "bullet" :
+                source.kind == LevelSimulation::CollisionKind::Laser ? "laser" : "enemy")
             << "\",\"id\":" << source.id << ",\"position\":";
         position(out, source.x, source.y);
         out << '}';
@@ -137,6 +184,7 @@ int traceReplay(const std::filesystem::path &archivePath,
     }
     Archive archive;
     LevelScene level;
+    vm::sink().reset();
     if (!archive.open(archivePath) ||
         !level.load(archive, nullptr, 0, nullptr, nullptr, replayPath) || !level.playback()) {
         std::fputs("error: cannot load replay scene\n", stderr);
@@ -192,12 +240,24 @@ int traceReplay(const std::filesystem::path &archivePath,
         << ",\"score\":" << simulation.score << ",\"photos\":" << simulation.photos
         << ",\"requiredPhotos\":" << simulation.requiredPhotos
         << ",\"cleared\":" << simulation.cleared << ",\"dead\":" << simulation.dead
-        << ",\"fault\":" << simulation.fault
-        << ",\"unsupported\":" << simulation.unsupportedCount() << "}\n";
+        << ",\"fault\":" << (simulation.fault || vm::sink().count(vm::Fault::MissingResource) != 0)
+        << ",\"unsupported\":" << simulation.unsupportedCount() + vm::sink().totalCount() << "}\n";
     out.close();
     if (!out) {
         std::fputs("error: cannot write replay trace\n", stderr);
         return 1;
+    }
+    if (std::getenv("TH95_DIAG_DEBUG")) {
+        for (const auto &entry : simulation.diagnostics())
+            std::fprintf(stderr, "DIAG %s opcode=%u offset=%u detail=%d count=%u\n",
+                         vm::faultName(entry.kind), entry.opcode, entry.offset, entry.detail,
+                         entry.count);
+        // The ANM machine reports into the shared sink rather than the level
+        // simulation counters, so it has to be dumped separately.
+        for (const auto &entry : vm::sink().snapshot())
+            std::fprintf(stderr, "ANMDIAG %s opcode=%u offset=%u detail=%d count=%u\n",
+                         vm::faultName(entry.kind), entry.opcode, entry.offset, entry.detail,
+                         entry.count);
     }
     return simulation.fault || stalled ? 1 : 0;
 }

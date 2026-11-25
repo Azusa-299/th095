@@ -4,12 +4,11 @@
 #include "../lzss.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <fstream>
-#include <system_error>
+#include <windows.h>
 
 namespace th95::format {
 namespace {
@@ -245,24 +244,16 @@ std::array<ReplaySlot, kReplaySlots> scanReplays(const std::filesystem::path &ga
     }
 
     std::vector<std::filesystem::path> userFiles;
-    std::error_code ec;
-    std::filesystem::directory_iterator it(directory, ec), end;
-    for (; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file(ec)) {
-            continue;
-        }
-        const std::string filename = it->path().filename().string();
-        std::string lower = filename;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char c) { return char(std::tolower(c)); });
-        // Retail scans FindFirstFileA("th95_ud????.rpy"): exactly four
-        // characters between "th95_ud" and ".rpy", and it fills slots in
-        // directory-enumeration order rather than sorting the names.
-        if (lower.rfind("th95_ud", 0) != 0 || lower.size() != 15 ||
-            lower.compare(11, 4, ".rpy") != 0) {
-            continue;
-        }
-        userFiles.push_back(it->path());
+    // Preserve the retail wildcard semantics and native enumeration order.
+    // Windows also matches fewer than four suffix characters before the dot.
+    const auto pattern = directory / L"th95_ud????.rpy";
+    WIN32_FIND_DATAW found{};
+    const HANDLE handle = FindFirstFileW(pattern.c_str(), &found);
+    if (handle != INVALID_HANDLE_VALUE) {
+        do {
+            userFiles.push_back(directory / found.cFileName);
+        } while (FindNextFileW(handle, &found));
+        FindClose(handle);
     }
     const std::size_t room = std::size_t(kReplaySlots - kReplayNumberedSlots);
     if (userFiles.size() > room) {

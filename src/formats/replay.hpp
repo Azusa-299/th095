@@ -62,8 +62,8 @@ bool writeReplay(const std::filesystem::path &path, const Replay &replay,
                  const std::string &userName);
 
 // Scans replay/th95_NN.rpy for slots 0..19 and replay/th95_ud????.rpy for the
-// user slots. Like FindFirstFileA, exactly four characters must follow "ud",
-// and slots are filled in directory-enumeration order (no sorting).
+// user slots, using the native Windows wildcard rules (which also match
+// shorter suffixes). Slots follow directory-enumeration order (no sorting).
 std::array<ReplaySlot, kReplaySlots> scanReplays(const std::filesystem::path &gameDirectory);
 
 } // namespace th95::format

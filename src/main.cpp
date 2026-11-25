@@ -18,6 +18,7 @@
 #include "platform/window.hpp"
 #include "scenes/startup.hpp"
 #include "sim/replay_trace.hpp"
+#include "sim/replay_roundtrip.hpp"
 
 namespace {
 
@@ -92,6 +93,7 @@ void usage()
     std::printf("  th95.exe --frame-test <dir> [dat]  measure 600 real-time LV1 frames with audio\n");
     std::printf("  th95.exe --replay-trace <rpy> <jsonl> [dat]  trace replay logic without a window\n");
     std::printf("  th95.exe --replay-frames <rpy> <dir> [dat]  capture replay checkpoints\n");
+    std::printf("  th95.exe --replay-roundtrip-test <dir> [dat]  verify recording/save/reload\n");
     std::printf("    --score <file> uses a read-only score sample and captures every visible group\n");
     std::printf("  default dat: th095.dat\n");
 }
@@ -212,7 +214,18 @@ int replayFrames(const std::filesystem::path&datPath,const std::filesystem::path
     }
     th95::scene::LevelScene level;
     if(selectedReplay.empty()||!level.load(archive,renderer.device(),0,nullptr,nullptr,selectedReplay)||!level.playback())return 1;
-    constexpr std::array checkpoints={0,60,240,420,427,431,447,463,550,892,910,1597,1617,1647,1736};
+    std::vector<int> checkpoints={0,60,240,420,427,431,447,463,550,892,910,1597,1617,1647,1736};
+    if(const char*requested=std::getenv("TH95_REPLAY_CHECKPOINTS")){
+        checkpoints.clear();
+        std::istringstream values(requested);std::string item;
+        while(std::getline(values,item,',')){
+            try{std::size_t end=0;const int tick=std::stoi(item,&end);
+                if(tick<0||end!=item.size())return 1;
+                checkpoints.push_back(tick);
+            }catch(...){return 1;}
+        }
+        if(checkpoints.empty())return 1;
+    }
     const auto ticks=level.playback()->tickCount();
     if(!ticks)return 1;
     int resultFrames=0;
@@ -743,7 +756,7 @@ int runGame(const std::filesystem::path &datPath, const std::filesystem::path &c
     const auto missionKey=[](char key) {
         th95::platform::InputState input;
         input.down=key=='d';input.right=key=='r';input.confirm=key=='z';
-        input.cancel=key=='x';input.shiftHeld=key=='s';return input;
+        input.cancel=key=='x';input.skipHeld=key=='s';return input;
     };
     std::vector<MissionCheckpoint> missionCheckpoints{
         {"mission-enter.png",Phase::MissionSelect,0,0,{},14},
@@ -761,7 +774,7 @@ int runGame(const std::filesystem::path &datPath, const std::filesystem::path &c
     };
     unsigned logicalTicks=0,missionWait=0;
     std::size_t missionStep=0;
-    bool missionOpened=false,missionDone=false,missionCaptureFailed=false,missionShift=false;
+    bool missionOpened=false,missionDone=false,missionCaptureFailed=false,missionSkip=false;
     const auto driveMission=[&]() {
         if(missionDone||logicalTicks<missionWait)return;
         if(!missionOpened) {
@@ -804,7 +817,7 @@ int runGame(const std::filesystem::path &datPath, const std::filesystem::path &c
         th95::log::print("info : mission checkpoint %s phase=%d group=%d scene=%d tick=%u\r\n",
             step.name.c_str(),int(step.phase),mission.group(),mission.missionIndex(),logicalTicks);
         scene.update(kFrameStep,step.input);++logicalTicks;
-        missionShift=step.input.shiftHeld;
+        missionSkip=step.input.skipHeld;
         missionWait=logicalTicks+step.wait;
         missionDone=++missionStep==missionCheckpoints.size();
     };
@@ -959,7 +972,7 @@ int runGame(const std::filesystem::path &datPath, const std::filesystem::path &c
         }
         input.poll();
         th95::platform::InputState frameInput = input.state();
-        if(missionTest){frameInput={};frameInput.shiftHeld=missionShift;}
+        if(missionTest){frameInput={};frameInput.skipHeld=missionSkip;}
         if(musicTest||optionTest)frameInput={};
         while (accumulated < now) {
             scene.update(kFrameStep, frameInput);
@@ -1149,6 +1162,10 @@ int main()
         }
         if (args.size() == 5) datPath = args[4];
         return th95::sim::traceReplay(resolveDatPath(datPath.wstring()), args[2], args[3]);
+    }
+    if(args.size()>=3&&args[1]==L"--replay-roundtrip-test"){
+        const auto datPath=args.size()>=4?std::filesystem::path(args[3]):exeDirectory()/kDefaultDat;
+        return th95::sim::testReplayRoundtrip(resolveDatPath(datPath.wstring()),args[2]);
     }
     if(args.size()>=2&&args[1]==L"--replay-frames"){
         if(args.size()<4||args.size()>5)return 2;

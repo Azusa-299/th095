@@ -27,6 +27,7 @@ set(TH95_SIM_SRC
     src/scenes/level_sim.cpp
     src/scenes/level_sim_vm.cpp
     src/scenes/level_sim_actor.cpp
+    src/scenes/level_sim_laser.cpp
     src/scenes/level_sim_tick.cpp
     src/scenes/level_sim_photo.cpp
 )
@@ -55,6 +56,7 @@ endif()
 set(SRC
     src/main.cpp
     src/sim/replay_trace.cpp
+    src/sim/replay_roundtrip.cpp
     src/formats/anm.cpp
     src/formats/bestshot.cpp
     src/formats/mission.cpp
@@ -104,6 +106,27 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/build/th095.dat")
+        add_test(NAME replay-roundtrip COMMAND th95 --replay-roundtrip-test
+            "${CMAKE_CURRENT_BINARY_DIR}/replay-roundtrip"
+            "${CMAKE_SOURCE_DIR}/build/th095.dat")
+        set_tests_properties(replay-roundtrip PROPERTIES TIMEOUT 60)
+    endif()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    set(TH95_RETAIL_BASELINES "${CMAKE_SOURCE_DIR}/build/alignment/retail-validated"
+        CACHE PATH "Immutable per-scene retail replay trace fixtures")
+    if(Python3_Interpreter_FOUND AND EXISTS "${TH95_RETAIL_BASELINES}/11/retail.log"
+       AND EXISTS "${CMAKE_SOURCE_DIR}/th95样本/全通关REPLAY/th95_ud49.rpy"
+       AND EXISTS "${CMAKE_SOURCE_DIR}/build/th095.dat")
+        add_test(NAME replay-lv1-lv4-alignment COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tools/level_replay_audit.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/replay-alignment"
+            --game "$<TARGET_FILE:th95>"
+            --archive "${CMAKE_SOURCE_DIR}/build/th095.dat"
+            --replays "${CMAKE_SOURCE_DIR}/th95样本/全通关REPLAY"
+            --retail-baselines "${TH95_RETAIL_BASELINES}")
+        set_tests_properties(replay-lv1-lv4-alignment PROPERTIES TIMEOUT 120)
+    endif()
     set(lv1_replay "${CMAKE_CURRENT_SOURCE_DIR}/build/replay/th95_01.rpy")
     set(lv1_archive "${CMAKE_CURRENT_SOURCE_DIR}/build/th095.dat")
     if(EXISTS "${lv1_replay}" AND EXISTS "${lv1_archive}")
