@@ -124,5 +124,9 @@ struct TriangleVertex {
 void drawTriangleStrip(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
                        const TriangleVertex *vertices, int count, DWORD tint,
                        bool additive);
+// Mode-A ANMs have one opaque centre and transparent rim vertices.
+void drawTriangleFan(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
+                     const TriangleVertex *vertices, int count, DWORD centreTint,
+                     DWORD rimTint, bool additive);
 
 } // namespace th95::platform

@@ -486,16 +486,16 @@ void drawQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, flo
     submitQuad(device,texture,quad,additive,opaqueTexture,filter);
 }
 
-void drawTriangleStrip(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
-                       const TriangleVertex *vertices, int count, DWORD tint,
-                       bool additive)
+static void drawTrianglePrimitive(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
+                       const TriangleVertex *vertices, int count, DWORD centreTint,
+                       DWORD rimTint, bool additive, D3DPRIMITIVETYPE primitive)
 {
     if (!device || !texture || !vertices || count < 3) {
         return;
     }
     std::vector<Vertex> strip(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
-        strip[std::size_t(i)] = {vertices[i].x, vertices[i].y, 0.5f, 1.0f, tint,
+        strip[std::size_t(i)] = {vertices[i].x, vertices[i].y, 0.5f, 1.0f, i?rimTint:centreTint,
                                  vertices[i].u, vertices[i].v};
     }
     device->SetTexture(0, texture);
@@ -516,8 +516,21 @@ void drawTriangleStrip(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
     device->SetRenderState(D3DRS_LIGHTING, FALSE);
     device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, UINT(count - 2), strip.data(), sizeof(Vertex));
+    device->DrawPrimitiveUP(primitive, UINT(count - 2), strip.data(), sizeof(Vertex));
     device->SetTexture(0, nullptr);
+}
+
+void drawTriangleStrip(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
+                       const TriangleVertex *vertices, int count, DWORD tint, bool additive)
+{
+    drawTrianglePrimitive(device,texture,vertices,count,tint,tint,additive,D3DPT_TRIANGLESTRIP);
+}
+
+void drawTriangleFan(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
+                     const TriangleVertex *vertices, int count, DWORD centreTint,
+                     DWORD rimTint, bool additive)
+{
+    drawTrianglePrimitive(device,texture,vertices,count,centreTint,rimTint,additive,D3DPT_TRIANGLEFAN);
 }
 
 } // namespace th95::platform

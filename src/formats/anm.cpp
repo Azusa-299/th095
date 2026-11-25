@@ -195,19 +195,80 @@ IDirect3DTexture9 *AnmTexture::pageTexture(std::size_t page) const {
     return p.externalTexture?p.externalTexture->get():p.texture.get();
 }
 
-bool AnmAnimation::start(const AnmTexture &file,int id,float x,float y,uint32_t seed)
+bool AnmAnimation::start(const AnmTexture &file,int id,float x,float y,uint32_t seed,bool advanceOnStart,float speed)
 {
-    *this=AnmAnimation{};m_file=&file;m_script=file.script(id);m_scriptId=id;m_offsetX=x;m_offsetY=y;m_rng=seed;
-    m_alive=m_script&&!m_script->empty();if(m_alive)update();return m_alive;
+    uint16_t *global=m_globalSeed;
+    *this=AnmAnimation{};m_globalSeed=global;
+    m_file=&file;m_script=file.script(id);m_scriptId=id;m_offsetX=x;m_offsetY=y;m_rng=seed;
+    m_alive=m_script&&!m_script->empty();if(m_alive&&advanceOnStart)update(speed);return m_alive;
 }
 uint32_t AnmAnimation::random()
 {
     // The retail helpers rotate the 16-bit transformed seed twice per call.
-    const auto next=[&]() {m_rng=num::rotateSeed16(m_rng);return uint32_t(m_rng);};
+    const auto next=[&]() {
+        if(m_globalSeed){*m_globalSeed=num::rotateSeed16(*m_globalSeed);return uint32_t(*m_globalSeed);}
+        m_rng=num::rotateSeed16(m_rng);return uint32_t(m_rng);
+    };
     const uint32_t high=next();
     const uint32_t low=next();
     return num::combineSeeds(high,low);
 }
+long double AnmAnimation::signedUnit()
+{
+    // 0x41B4D0 stores the 32-bit draw zero-extended into a qword and uses
+    // `fild qword` (not the signed dword form), so the value spans 0..2^32-1
+    // before the divide by 2^31 and the subtract of 1.0.
+    return static_cast<long double>(random()) / 2147483648.0L - 1.0L;
+}
+
+void AnmAnimation::startBurst()
+{
+    // 0x441710: free the previous ring, allocate 0x4B0 bytes and fill it. The
+    // draw order is signed life speed A, signed life speed B, one signed spin
+    // seed, then per particle a signed radius and a signed spin step; the spin
+    // step is clamped after each add, exactly as the retail loop does.
+    Burst burst;
+    burst.active=true;
+    burst.lifeSpeed=num::narrow(signedUnit()*0.008333334f);
+    burst.lifeSpeed2=num::narrow(signedUnit()*0.008333334f);
+    float spin=num::narrow(signedUnit()*0.06666667f);
+    burst.uv[0]={{.5f,.5f}};
+    float angle=-3.1415927f;
+    for(std::size_t slot=0;slot<burst.radius.size();++slot){
+        burst.radius[slot]=num::narrow(signedUnit()*8.0f+80.0f);
+        burst.spin[slot]=spin;
+        // Retail resolves the operand first and adds the previous step second.
+        spin=num::narrow(signedUnit()*0.033333335f+num::wide(spin));
+        spin=num::clamp(spin,-0.06666667f,0.06666667f);
+        burst.uv[slot+1]={{num::add(num::mul(num::cos(angle),.5f),.5f),
+                           num::add(num::mul(num::sin(angle),.5f),.5f)}};
+        angle=num::add(angle,.2026834f);
+    }
+    burst.uv[32]=burst.uv[1];
+    m_burst=burst;
+}
+
+void AnmAnimation::advanceBurst()
+{
+    if(!m_burst.active) return;
+    // 0x441A10 advances both life counters by the first speed and moves every
+    // particle radius by its own spin. No random draws happen here.
+    // Every vertex scrolls by speed A in both dimensions. Retail wraps the
+    // entire fan when the vertex currently being visited crosses below zero.
+    for(std::size_t vertex=0;vertex<32;++vertex){
+        for(std::size_t axis=0;axis<2;++axis){
+            auto &value=m_burst.uv[vertex][axis];
+            value=num::add(value,m_burst.lifeSpeed);
+            if(value<0.0f)
+                for(auto &uv:m_burst.uv)uv[axis]=num::add(uv[axis],1.0f);
+        }
+    }
+    m_burst.uv[32]=m_burst.uv[1];
+    m_burst.lifeA=m_burst.uv[0][0];m_burst.lifeB=m_burst.uv[0][1];
+    for(std::size_t slot=0;slot<m_burst.radius.size();++slot)
+        m_burst.radius[slot]=num::add(m_burst.radius[slot],m_burst.spin[slot]);
+}
+
 int *AnmAnimation::intVariable(int id)
 {
     if(id>=10000&&id<=10003)return &m_intVariables[id-10000];
@@ -233,7 +294,13 @@ float AnmAnimation::value(const AnmInstruction &instruction,std::size_t n)
 {
     const float f=instruction.number(n);if(!(instruction.mask&(1u<<n)))return f;
     const int id=num::truncToInt(f);
+    if(id>=10000&&id<=10003)return float(m_intVariables[id-10000]);
     if(id>=10004&&id<=10007)return m_variables[id-10004];
+    if(id>=10008&&id<=10009)return float(m_intVariables[id-10004]);
+    // Retail 0x43A1B0 exposes the current local ANM position at 10013..15.
+    if(id==10013)return m_x;
+    if(id==10014)return m_y;
+    if(id==10015)return m_z;
     if(id<10010||id>10012){
         vm::sink().record(vm::Fault::UnsupportedVariable,static_cast<int>(vm::Machine::Anm),
                           m_scriptId,instruction.opcode,instruction.offset,id);
@@ -248,7 +315,7 @@ float AnmAnimation::value(const AnmInstruction &instruction,std::size_t n)
 }
 void AnmAnimation::tween(int channel,const std::array<float,3> &to,int duration,int mode)
 {
-    auto &t=m_tweens[channel];t.from=channel==0?std::array<float,3>{{m_x,m_y,0}}:channel==1?m_rgb:channel==2?std::array<float,3>{{m_alpha,0,0}}:channel==3?std::array<float,3>{{m_scaleX,m_scaleY,0}}:std::array<float,3>{{0,0,m_rotation}};
+    auto &t=m_tweens[channel];t.from=channel==0?std::array<float,3>{{m_x,m_y,m_z}}:channel==1?m_rgb:channel==2?std::array<float,3>{{m_alpha,0,0}}:channel==3?std::array<float,3>{{m_scaleX,m_scaleY,0}}:std::array<float,3>{{m_rotationX,m_rotationY,m_rotation}};
     t.to=to;t.duration=std::max(1,duration);t.elapsed=0;t.mode=mode;
 }
 void AnmAnimation::interrupt(int label) {m_pending=label;}
@@ -263,15 +330,22 @@ void AnmAnimation::advance(float speed, bool scriptTime)
         else if(t.mode>=4&&t.mode<=6)a=num::sub(1.0f,num::pow(num::sub(1.0f,a),float(t.mode-2)));
         std::array<float,3> v;
         for(int j=0;j<3;++j)v[j]=num::lerp(t.from[j],t.to[j],a);
-        if(c==0){m_x=v[0];m_y=v[1];}else if(c==1)m_rgb=v;else if(c==2)m_alpha=v[0];else if(c==3){m_scaleX=v[0];m_scaleY=v[1];}else m_rotation=v[2];
+        if(c==0){m_x=v[0];m_y=v[1];m_z=v[2];}else if(c==1)m_rgb=v;else if(c==2)m_alpha=v[0];else if(c==3){m_scaleX=v[0];m_scaleY=v[1];}else {m_rotationX=v[0];m_rotationY=v[1];m_rotation=v[2];}
     }
-    m_scrollU=num::mulAdd(m_velocityU,speed,m_scrollU);
-    m_scrollV=num::mulAdd(m_velocityV,speed,m_scrollV);
+    // 0x43A600 adds the UV steps once per VM update; unlike the
+    // rotation and interpolation timers, UV scrolling ignores global slowdown.
+    m_scrollU=num::add(m_scrollU,m_velocityU);
+    m_scrollV=num::add(m_scrollV,m_velocityV);
     // Angular velocity is radians per logical tick.
     m_rotation=num::remainder(num::mulAdd(m_rotationVelocity,speed,m_rotation),6.28318530718f);
+    m_rotationX=num::remainder(num::mulAdd(m_rotationVelocityX,speed,m_rotationX),6.28318530718f);
+    m_rotationY=num::remainder(num::mulAdd(m_rotationVelocityY,speed,m_rotationY),6.28318530718f);
     m_scrollU=num::sub(m_scrollU,num::floorValue(m_scrollU));
     m_scrollV=num::sub(m_scrollV,num::floorValue(m_scrollV));
     if(scriptTime&&!m_stopped)m_time=num::add(m_time,speed);
+    // The custom callback runs after instructions/interpolation, including
+    // the same update that creates a mode-A fan (0x43E83A).
+    advanceBurst();
 }
 void AnmAnimation::update(float speed)
 {
@@ -344,13 +418,13 @@ void AnmAnimation::update(float speed)
                 continue;
             }
             break;
-        case 48:m_x=v(0);m_y=v(1);break;
-        case 49:m_rotation=v(2);break;
+        case 48:m_x=v(0);m_y=v(1);m_z=v(2);break;
+        case 49:m_rotationX=v(0);m_rotationY=v(1);m_rotation=v(2);break;
         case 50:m_scaleX=v(0);m_scaleY=v(1);break;
         case 51:m_alpha=float(i.integer(0));break;
         case 52:m_rgb={{float(i.integer(0)),float(i.integer(1)),float(i.integer(2))}};break;
-        case 53:m_rotationVelocity=v(2);break;
-        case 56:tween(0,{{v(2),v(3),0}},intValue(i,0),intValue(i,1));break;
+        case 53:m_rotationVelocityX=v(0);m_rotationVelocityY=v(1);m_rotationVelocity=v(2);break;
+        case 56:tween(0,{{v(2),v(3),v(4)}},intValue(i,0),intValue(i,1));break;
         case 57:tween(1,{{float(intValue(i,2)),float(intValue(i,3)),float(intValue(i,4))}},intValue(i,0),intValue(i,1));break;
         case 58:tween(2,{{float(intValue(i,2)),0,0}},intValue(i,0),intValue(i,1));break;
         case 59:tween(4,{{v(2),v(3),v(4)}},intValue(i,0),intValue(i,1));break;
@@ -368,7 +442,14 @@ void AnmAnimation::update(float speed)
         case 64:break;
         case 65:m_anchorX=i.integer(0)&3;m_anchorY=(i.integer(0)>>16)&3;break;
         case 66:m_additive=i.integer(0)==1;break;
-        case 67:m_flags=(m_flags&~0x03C00000u)|((uint32_t(i.integer(0))&0xFu)<<22);break;
+        case 67: {
+            m_flags=(m_flags&~0x03C00000u)|((uint32_t(i.integer(0))&0xFu)<<22);
+            // 0x43C228: after storing the 4-bit render mode, mode 0xA allocates
+            // the 31-particle ring. The allocation itself is the only place the
+            // burst touches the shared random stream.
+            if(((m_flags>>22)&0xFu)==0xAu) startBurst();
+            break;
+        }
         case 68:m_layer=i.integer(0);break;
         case 69:
             // 0x45 clears the visible flag and leaves the script available
@@ -441,6 +522,21 @@ void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool o
         byte(float((modulation>>8)&255)*m_rgb[1]/128)<<8|
         byte(float(modulation&255)*m_rgb[2]/128);
     float x=m_x+m_offsetX,y=m_y+m_offsetY;
+    if(m_burst.active&&((m_flags>>22)&0xFu)==10u){
+        std::array<platform::TriangleVertex,33> fan;
+        fan[0]={x,y,m_burst.uv[0][0],m_burst.uv[0][1]};
+        float angle=-3.1415927f;
+        for(std::size_t slot=0;slot<31;++slot){
+            fan[slot+1]={num::add(x,num::mul(num::cos(angle),m_burst.radius[slot])),
+                         num::add(y,num::mul(num::sin(angle),m_burst.radius[slot])),
+                         m_burst.uv[slot+1][0],m_burst.uv[slot+1][1]};
+            angle=num::add(angle,.2026834f);
+        }
+        fan[32]=fan[1];
+        platform::drawTriangleFan(device,m_file->pageTexture(s->page),fan.data(),int(fan.size()),
+                                  tint,tint&0x00FFFFFFu,m_additive);
+        return;
+    }
     if(m_vertexCount>=2&&((m_flags>>22)&0xFu)==9u){
         // Retail polygon mode 9 (opcode 84) builds a closed band: scaleY is the
         // ring radius, scaleX the band width, and the texture scrolls along the
