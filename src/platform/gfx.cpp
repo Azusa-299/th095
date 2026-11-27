@@ -486,6 +486,47 @@ void drawQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, flo
     submitQuad(device,texture,quad,additive,opaqueTexture,filter);
 }
 
+void drawQuadAbout(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, float y,
+                   float w, float h, float pivotX, float pivotY, float rotation,
+                   DWORD tint, float u0, float v0, float u1, float v1,
+                   bool additive, bool opaqueTexture, D3DTEXTUREFILTERTYPE filter)
+{
+    if (rotation == 0.0f) {
+        drawQuad(device, texture, x, y, w, h, tint, u0, v0, u1, v1, additive,
+                 0.0f, opaqueTexture, filter);
+        return;
+    }
+    if (!device) {
+        return;
+    }
+    const float z = 0.5f;
+    const float rhw = 1.0f;
+    Vertex quad[4] = {
+        {x, y, z, rhw, tint, u0, v0},
+        {x + w, y, z, rhw, tint, u1, v0},
+        {x, y + h, z, rhw, tint, u0, v1},
+        {x + w, y + h, z, rhw, tint, u1, v1},
+    };
+    const float c=std::cos(rotation),s=std::sin(rotation);
+    for(auto &v:quad) {
+        const float dx=v.x-pivotX,dy=v.y-pivotY;
+        v.x=pivotX+dx*c-dy*s-0.5f;
+        v.y=pivotY+dx*s+dy*c-0.5f;
+    }
+    submitQuad(device,texture,quad,additive,opaqueTexture,filter);
+}
+
+void drawQuadVertices(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
+                      const TriangleVertex *vertices, DWORD tint, bool additive,
+                      bool opaqueTexture)
+{
+    if(!device||!vertices)return;
+    Vertex quad[4];
+    for(std::size_t index=0;index<4;++index)
+        quad[index]={vertices[index].x,vertices[index].y,.5f,1.0f,tint,vertices[index].u,vertices[index].v};
+    submitQuad(device,texture,quad,additive,opaqueTexture);
+}
+
 static void drawTrianglePrimitive(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
                        const TriangleVertex *vertices, int count, DWORD centreTint,
                        DWORD rimTint, bool additive, D3DPRIMITIVETYPE primitive)

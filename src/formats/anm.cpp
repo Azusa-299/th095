@@ -141,7 +141,7 @@ bool AnmTexture::bindExternalTexture(std::size_t page,const platform::Texture *s
     if(page>=m_pages.size())return false;
     m_pages[page].externalTexture=source;return true;
 }
-void AnmTexture::draw(IDirect3DDevice9 *device,int id,float x,float y,DWORD tint,float sx,float sy,float su,float sv,bool additive,float rotation,bool opaqueTexture) const
+void AnmTexture::draw(IDirect3DDevice9 *device,int id,float x,float y,DWORD tint,float sx,float sy,float su,float sv,bool additive,float rotation,bool opaqueTexture,float pivotX,float pivotY) const
 {
     const auto *s=sprite(id);if(!s || s->page>=m_pages.size())return;
     const auto &page=m_pages[s->page];
@@ -164,20 +164,36 @@ void AnmTexture::draw(IDirect3DDevice9 *device,int id,float x,float y,DWORD tint
         const int nx=std::max(1,int(std::ceil(qw/kMaxSegment)));
         const int ny=std::max(1,int(std::ceil(qh/kMaxSegment)));
         if(nx>1||ny>1){
-            const float cx=x+qw*0.5f,cy=y+qh*0.5f;
             const float du=((s->u+s->w)*iw+su-(s->u*iw+su))/float(nx);
             const float dv=((s->v+s->h)*ih+sv-(s->v*ih+sv))/float(ny);
             for(int iy=0;iy<ny;++iy)for(int ix=0;ix<nx;++ix){
                 const float x0=x+qw*float(ix)/float(nx),x1=x+qw*float(ix+1)/float(nx);
                 const float y0=y+qh*float(iy)/float(ny),y1=y+qh*float(iy+1)/float(ny);
-                platform::drawQuadSegment(device,texture,x0,y0,x1,y1,cx,cy,rotation,tint,
+                platform::drawQuadSegment(device,texture,x0,y0,x1,y1,pivotX,pivotY,rotation,tint,
                     s->u*iw+su+du*float(ix),s->v*ih+sv+dv*float(iy),
                     s->u*iw+su+du*float(ix+1),s->v*ih+sv+dv*float(iy+1),additive);
             }
             return;
         }
     }
-    platform::drawQuad(device,texture,x,y,qw,qh,tint,s->u*iw+su,s->v*ih+sv,(s->u+s->w)*iw+su,(s->v+s->h)*ih+sv,additive,rotation,opaqueTexture);
+    platform::drawQuadAbout(device,texture,x,y,qw,qh,pivotX,pivotY,rotation,tint,
+                            s->u*iw+su,s->v*ih+sv,(s->u+s->w)*iw+su,(s->v+s->h)*ih+sv,
+                            additive,opaqueTexture,D3DTEXF_LINEAR);
+}
+
+void AnmTexture::drawProjected(IDirect3DDevice9 *device,int id,const AnmProjectedQuad &corners,
+                               DWORD tint,float scrollU,float scrollV,bool additive,bool opaqueTexture) const
+{
+    const auto *spriteData=sprite(id);
+    if(!spriteData||spriteData->page>=m_pages.size())return;
+    const auto &page=m_pages[spriteData->page];
+    const float left=spriteData->u/page.width+scrollU,top=spriteData->v/page.height+scrollV;
+    const float right=(spriteData->u+spriteData->w)/page.width+scrollU;
+    const float bottom=(spriteData->v+spriteData->h)/page.height+scrollV;
+    const platform::TriangleVertex vertices[]={
+        {corners[0][0],corners[0][1],left,top},{corners[1][0],corners[1][1],right,top},
+        {corners[2][0],corners[2][1],left,bottom},{corners[3][0],corners[3][1],right,bottom}};
+    platform::drawQuadVertices(device,pageTexture(spriteData->page),vertices,tint,additive,opaqueTexture);
 }
 
 void AnmTexture::drawPage(IDirect3DDevice9 *device,std::size_t page,float x,float y,DWORD tint,float sx,float sy) const
@@ -511,7 +527,8 @@ void AnmAnimation::drawLegacyRaster(IDirect3DDevice9 *device) const
         (mode<=3?RasterAlignment::Legacy:RasterAlignment::Default);
     drawInternal(device,0x80808080,false,alignment);
 }
-void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool opaqueTexture,RasterAlignment alignment) const
+void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool opaqueTexture,RasterAlignment alignment,
+                                const AnmViewport &viewport) const
 {
     if(!m_enabled||!m_alive||!m_visible||!m_file||m_alpha<=0)return;
     const auto *s=m_file->sprite(m_sprite);if(!s)return;
@@ -522,6 +539,15 @@ void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool o
         byte(float((modulation>>8)&255)*m_rgb[1]/128)<<8|
         byte(float(modulation&255)*m_rgb[2]/128);
     float x=m_x+m_offsetX,y=m_y+m_offsetY;
+    // Retail rotates the render-state corner offsets around the sprite
+    // position, so the pivot is the unanchored position+offset pair.
+    const float pivotX=x,pivotY=y;
+    if(renderMode()==5){
+        const auto corners=projectAnmQuad({{x,y,m_z}},{{s->w*m_scaleX,s->h*m_scaleY}},
+            {{m_rotationX,m_rotationY,m_rotation}},{{m_anchorX,m_anchorY}},viewport);
+        if(corners)m_file->drawProjected(device,m_sprite,*corners,tint,m_scrollU,m_scrollV,m_additive,opaqueTexture);
+        return;
+    }
     if(m_burst.active&&((m_flags>>22)&0xFu)==10u){
         std::array<platform::TriangleVertex,33> fan;
         fan[0]={x,y,m_burst.uv[0][0],m_burst.uv[0][1]};
@@ -572,10 +598,10 @@ void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool o
         if(m_anchorY==0)y=std::floor(y);
         const float right=std::nearbyint(x+s->w*m_scaleX),bottom=std::nearbyint(y+s->h*m_scaleY);
         x=std::nearbyint(x);y=std::nearbyint(y);
-        m_file->draw(device,m_sprite,x,y,tint,(right-x)/s->w,(bottom-y)/s->h,m_scrollU,m_scrollV,m_additive,0,opaqueTexture);
+        m_file->draw(device,m_sprite,x,y,tint,(right-x)/s->w,(bottom-y)/s->h,m_scrollU,m_scrollV,m_additive,0,opaqueTexture,pivotX,pivotY);
         return;
     }
     const float rotation=alignment==RasterAlignment::Legacy&&((m_flags>>22)&0xFu)==2?0:m_rotation;
-    m_file->draw(device,m_sprite,x,y,tint,m_scaleX,m_scaleY,m_scrollU,m_scrollV,m_additive,rotation,opaqueTexture);
+    m_file->draw(device,m_sprite,x,y,tint,m_scaleX,m_scaleY,m_scrollU,m_scrollV,m_additive,rotation,opaqueTexture,pivotX,pivotY);
 }
 } // namespace th95::format

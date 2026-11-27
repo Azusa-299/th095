@@ -102,6 +102,14 @@ void drawQuad(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, flo
               float u1 = 1.0f, float v1 = 1.0f, bool additive = false,
               float rotation = 0, bool opaqueTexture = false, D3DTEXTUREFILTERTYPE filter = D3DTEXF_LINEAR);
 
+// Axis-aligned quad rotated around an explicit pivot. The retail ANM draw
+// rotates the render-state corner offsets around the sprite position, not
+// around the quad centre.
+void drawQuadAbout(IDirect3DDevice9 *device, IDirect3DTexture9 *texture, float x, float y,
+                   float w, float h, float pivotX, float pivotY, float rotation,
+                   DWORD tint, float u0, float v0, float u1, float v1,
+                   bool additive, bool opaqueTexture, D3DTEXTUREFILTERTYPE filter);
+
 // Rotated quad given by its unrotated axis-aligned corners (x0,y0)-(x1,y1),
 // rotated around an arbitrary center. Splits of a large sprite share the
 // parent's rotation center so consecutive segments join seamlessly.
@@ -120,6 +128,10 @@ struct TriangleVertex {
     float u;
     float v;
 };
+
+void drawQuadVertices(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
+                      const TriangleVertex *vertices, DWORD tint, bool additive,
+                      bool opaqueTexture);
 
 void drawTriangleStrip(IDirect3DDevice9 *device, IDirect3DTexture9 *texture,
                        const TriangleVertex *vertices, int count, DWORD tint,

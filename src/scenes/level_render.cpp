@@ -40,11 +40,14 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects,const EntranceL
         // are drawn. With scissors, composite the outside filter after the
         // declaration backdrops, so those backdrops cannot paint over it.
         if(layer==0&&aimingEffects){drawAimOutside(d);d->SetScissorRect(&field);}
-        // The player's retail draw task is priority 11, before enemies and
-        // bullets. Drawing it after the bullets made Aya cover her own shot.
-        if(layer==3&&!m_sim.dead)m_playerVisual.drawLegacyRaster(d);
-        if(layer==3)for(const auto&e:m_sim.enemies())if(!e.hidden)
-            for(const auto&visual:e.visuals)if(visual.alive())visual.drawLegacyRaster(d);
+        // Retail draws enemies at priority 10 and the player at 11, both
+        // before the bullet task. Keep actors ahead of world overlays but
+        // behind every bullet layer, rather than tying them to ANM layer 3.
+        if(layer==0){
+            if(!m_sim.dead)m_playerVisual.drawLegacyRaster(d);
+            for(const auto&e:m_sim.enemies())if(!e.hidden)
+                for(const auto&visual:e.visuals)if(visual.alive())visual.drawLegacyRaster(d);
+        }
         for(const auto&e:m_sim.independentAnimations())
             if(e.animation.layer()==layer)e.animation.drawLegacyRaster(d);
         for(const auto&b:m_sim.bullets())if(bulletLayers[std::clamp(b.type,0,23)]==layer)b.animation.drawLegacyRaster(d);

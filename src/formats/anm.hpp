@@ -8,6 +8,7 @@
 #include <vector>
 #include "../archive.hpp"
 #include "../platform/gfx.hpp"
+#include "anm_projection.hpp"
 
 namespace th95::format {
 struct AnmSprite {
@@ -61,7 +62,11 @@ public:
     void draw(IDirect3DDevice9 *device, int spriteId, float x, float y,
               DWORD tint = 0xFFFFFFFF, float scaleX = 1, float scaleY = 1,
               float scrollU = 0, float scrollV = 0, bool additive = false,
-              float rotation = 0, bool opaqueTexture = false) const;
+              float rotation = 0, bool opaqueTexture = false,
+              float pivotX = 0, float pivotY = 0) const;
+    void drawProjected(IDirect3DDevice9 *device, int spriteId,
+                       const AnmProjectedQuad &corners, DWORD tint, float scrollU,
+                       float scrollV, bool additive, bool opaqueTexture) const;
     // Whole-page diagnostic quad. Help instead binds its texture to title
     // page 13 and draws sprite 128 through script 144.
     void drawPage(IDirect3DDevice9 *device, std::size_t page, float x, float y,
@@ -167,7 +172,8 @@ public:
 private:
     enum class RasterAlignment { Default, PixelAligned, RoundedEdges, Legacy };
     void drawInternal(IDirect3DDevice9 *device, DWORD modulation, bool opaqueTexture,
-                      RasterAlignment alignment = RasterAlignment::Default) const;
+                      RasterAlignment alignment = RasterAlignment::Default,
+                      const AnmViewport &viewport = {}) const;
     struct Tween {
         std::array<float, 3> from{}, to{};
         float duration = 0, elapsed = 0;
