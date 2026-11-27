@@ -126,6 +126,9 @@ private:
     // Retail keeps 104/105 on screen while their interrupt-1 fade-out runs.
     int m_replayCloseTicks=-1;
     bool m_replayEntrance=false;
+    // Retail switches the front end out at START_REPLAY timer 40: every
+    // front-end VM is interrupted once and no longer updated or drawn.
+    bool m_replayRetired=false;
     bool m_replayActive=false,m_asciiReady=false;
     IDirect3DDevice9 *m_device=nullptr;
     int m_menuDelay=0;

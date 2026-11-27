@@ -137,6 +137,7 @@ bool TitleScene::openReplayBrowser()
     m_pendingReplayPath.clear();
     m_replayStartDelay=0;
     m_replayEntrance=false;
+    m_replayRetired=false;
     m_replayCloseTicks=-1;
     const int scripts[4]={104,105,31,71};
     for(int i=0;i<4;++i)
@@ -162,7 +163,7 @@ void TitleScene::queueReplayPlayback(const std::filesystem::path &path)
 
 void TitleScene::renderReplayEntranceLayer(IDirect3DDevice9 *device,int layer) const
 {
-    if(!m_replayEntrance)return;
+    if(!m_replayEntrance||m_replayRetired)return;
     for(const auto &animation:m_background)if(animation.layer()==layer)animation.draw(device);
     for(const auto &animation:m_replayBackground)if(animation.layer()==layer)animation.draw(device);
     for(const auto &animation:m_particles)if(animation.layer()==layer)animation.draw(device);
@@ -248,6 +249,7 @@ void TitleScene::drawReplayBrowser(IDirect3DDevice9 *device)
 void TitleScene::returnFromHelp()
 {
     m_replayEntrance=false;
+    m_replayRetired=false;
     // retail routine restores title mode 1 and the saved main-menu selection.
     m_background[0].start(m_title,102);m_background[1].start(m_title,103);
     m_background[4].interrupt(2);
@@ -393,19 +395,25 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
     }
     if(++m_frames==30){m_active=true;select(0);}
     if(m_replayCloseTicks>=0&&++m_replayCloseTicks>=60)m_replayCloseTicks=-1;
-    for(auto &a:m_background)a.update();
-    for(auto &a:m_replayBackground)a.update();
-    for(auto &a:m_menuAnimations)a.update();
-    m_versionAnimation.update();
-    for(auto &a:m_particles)a.update();
-    m_particles.erase(std::remove_if(m_particles.begin(),m_particles.end(),[](const auto &a){return !a.alive();}),m_particles.end());
-    // Retail spawns one 0x1c sprite every five frames in every front-end state.
-    if(m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
+    // Retail switches the supervisor to gameplay at START_REPLAY timer 40 and
+    // stops updating the front-end VMs, so their five-frame sprite spawn stops
+    // as well. Only the title-owned audio stream keeps running here.
+    if(!m_replayRetired) {
+        for(auto &a:m_background)a.update();
+        for(auto &a:m_replayBackground)a.update();
+        for(auto &a:m_menuAnimations)a.update();
+        m_versionAnimation.update();
+        for(auto &a:m_particles)a.update();
+        m_particles.erase(std::remove_if(m_particles.begin(),m_particles.end(),[](const auto &a){return !a.alive();}),m_particles.end());
+        // Retail spawns one 0x1c sprite every five frames in every front-end state.
+        if(m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
+    }
     if(fadeReplayEntrance){
         for(auto &animation:m_replayBackground)animation.interrupt(1);
         for(auto &animation:m_background)animation.interrupt(1);
         for(auto &animation:m_particles)animation.interrupt(1);
         m_versionAnimation.interrupt(1);
+        m_replayRetired=true;
     }
 }
 void TitleScene::render(IDirect3DDevice9 *device)
