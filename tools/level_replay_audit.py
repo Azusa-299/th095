@@ -1,4 +1,4 @@
-"""Run the LV1--LV4 replay corpus without treating a clean VM as alignment."""
+"""Run the replay corpus without treating a clean VM as alignment."""
 import argparse
 import hashlib
 import json
@@ -20,7 +20,15 @@ def main():
     parser.add_argument("--replays", type=Path, default=Path("th95样本/全通关REPLAY"))
     parser.add_argument("--retail-baselines", type=Path,
                         help="full per-scene retail.log/metadata.json directories; compare fail-closed")
+    parser.add_argument("--scene-table", type=Path, default=Path(__file__).parent / "replay_scenes.json",
+                        help="per-level scene counts; extend replay_scenes.json for new levels")
+    parser.add_argument("--levels", type=int, nargs="+",
+                        help="audit only these levels instead of the whole table")
     args = parser.parse_args()
+    table = json.loads(args.scene_table.read_text(encoding="utf-8"))
+    corpus = [(entry["level"], entry["scenes"]) for entry in table["levels"]
+              if not args.levels or entry["level"] in args.levels]
+    level_entries = {entry["level"]: entry for entry in table["levels"]}
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     game, archive = args.game.resolve(), args.archive.resolve()
@@ -28,9 +36,10 @@ def main():
               "archive": str(archive), "archiveSha256": digest(archive), "scenes": []}
     environment = dict(os.environ, TH95_DIAG_DEBUG="1")
     passed = True
-    for lv, count in ((1, 6), (2, 6), (3, 8), (4, 9)):
+    for lv, count in corpus:
         for scene in range(1, count + 1):
-            key = f"ud{lv}{scene}"
+            template = level_entries[lv].get("replayTemplate", table.get("replayTemplate", "ud{level}{scene}"))
+            key = template.format(level=lv, scene=scene)
             replay = (args.replays / f"th95_{key}.rpy").resolve()
             trace = output / f"{key}.jsonl"
             run = subprocess.run([str(game), "--replay-trace", str(replay), str(trace), str(archive)],
@@ -43,13 +52,15 @@ def main():
                     "exitCode": run.returncode, "header": header, "summary": summary,
                     "shutters": [{"tick": r["tick"], **r["shutter"]} for r in rows if "shutter" in r],
                     "collisions": [{"tick": r["tick"], **r["collision"]} for r in rows if "collision" in r]}
-            item["outcomeMatchesHeader"] = bool(header and summary and run.returncode == 0
+            item["resultMatchesReplay"] = bool(header and summary and run.returncode == 0
                 and summary.get("stop") == "input_exhausted"
                 and summary.get("consumedTicks") == header.get("inputTicks")
                 and summary.get("score") == header.get("recordedScore")
                 and summary.get("photos") == summary.get("requiredPhotos")
-                and summary.get("cleared") and not summary.get("dead")
+                and summary.get("cleared") and not summary.get("dead"))
+            item["runtimeClean"] = bool(item["resultMatchesReplay"]
                 and not summary.get("fault") and summary.get("unsupported") == 0)
+            item["outcomeMatchesHeader"] = item["runtimeClean"]
             # A matching outcome is only a triage result, never a retail trace pass.
             item["alignment"] = "unverified"
             passed = passed and item["outcomeMatchesHeader"]
@@ -73,6 +84,7 @@ def main():
                   f"score={summary.get('score')}/{header.get('recordedScore')} "
                   f"photos={summary.get('photos')}/{summary.get('requiredPhotos')} "
                   f"dead={summary.get('dead')} unsupported={summary.get('unsupported')} "
+                  f"result={item['resultMatchesReplay']} runtime={item['runtimeClean']} "
                   f"alignment={item['alignment']}", flush=True)
     (output / "audit.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0 if passed else 1

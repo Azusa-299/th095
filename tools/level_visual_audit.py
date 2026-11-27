@@ -27,7 +27,7 @@ def checkpoints(trace):
     return rows[0], points
 
 
-def capture_script(seed, points):
+def capture_script(seed, points, input_ticks):
     template = Path("tools/retail_trace.gdb").read_text()
     # Keep only the two browser-navigation probes; no simulation state writes.
     start = template.index("break *0x435130")
@@ -37,20 +37,21 @@ def capture_script(seed, points):
     return template + f'''set $last = -2
 set $resultFrame = -1
 set $capture = 0
+set $endTick = {input_ticks}
 break *0x434830 if *(unsigned int *)$ecx == 1 && *(unsigned short *)(*(char **)($ecx + 32) + 4) == {seed}
 commands
   silent
   set $tick = *(int *)($ecx + 28)
   continue
 end
-break *0x428e90 if $tick >= 0
+break *0x428e90 if $tick >= $endTick - 1
 commands
   silent
   set $resultFrame = 0
   printf "RESULT_OPEN %d\\n", $tick
   continue
 end
-break *0x4288b0 if $tick >= 0
+break *0x4288b0 if $tick >= $endTick - 1
 commands
   silent
   set $resultFrame = 0
@@ -60,7 +61,7 @@ end
 break *0x420981 if $tick >= 0
 commands
   silent
-  if $resultFrame >= 60 && *(int *)0x4c4b98 == 0
+  if $tick >= $endTick - 1 && $resultFrame >= 60 && *(int *)0x4c4b98 == 0
     quit
   end
   if $resultFrame >= 0
@@ -172,7 +173,8 @@ def main():
             replay = Path(f"th95样本/全通关REPLAY/th95_ud{key}.rpy").resolve()
             (retail/"replay").mkdir(exist_ok=True)
             shutil.copy2(replay, retail/"replay/th95_01.rpy")
-            (retail/"capture.gdb").write_text(capture_script(header["seed"], points))
+            (retail/"capture.gdb").write_text(
+                capture_script(header["seed"], points, header["inputTicks"]))
             metadata = dict(header=header, checkpoints=points, resultDisplayFrame=60,
                 hashes={n:sha(retail/n) for n in ("th095.exe", "th095.dat", "th095.cfg", "replay/th95_01.rpy")},
                 portSha256=sha(args.game.resolve()),

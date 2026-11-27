@@ -1,0 +1,51 @@
+{
+  "comment": "Replay scene counts; Extra replays use th95_udex<scene>.rpy.",
+  "replayPrefix": "ud",
+  "levels": [
+    {
+      "level": 1,
+      "scenes": 6
+    },
+    {
+      "level": 2,
+      "scenes": 6
+    },
+    {
+      "level": 3,
+      "scenes": 8
+    },
+    {
+      "level": 4,
+      "scenes": 9
+    },
+    {
+      "level": 5,
+      "scenes": 8
+    },
+    {
+      "level": 6,
+      "scenes": 8
+    },
+    {
+      "level": 7,
+      "scenes": 8
+    },
+    {
+      "level": 8,
+      "scenes": 8
+    },
+    {
+      "level": 9,
+      "scenes": 8
+    },
+    {
+      "level": 10,
+      "scenes": 8
+    },
+    {
+      "level": 11,
+      "scenes": 8,
+      "replayTemplate": "udex{scene}"
+    }
+  ]
+}

@@ -106,6 +106,20 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(th95-anm-projection-tests tests/anm_projection_tests.cpp)
+    target_include_directories(th95-anm-projection-tests PRIVATE src)
+    if(MINGW)
+        target_link_options(th95-anm-projection-tests PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+    add_test(NAME anm-projection COMMAND th95-anm-projection-tests)
+    add_test(NAME replay-lv5-3 COMMAND "${CMAKE_COMMAND}"
+        "-DGAME=$<TARGET_FILE:th95>"
+        "-DREPLAY=${CMAKE_SOURCE_DIR}/th95样本/全通关REPLAY/th95_ud53.rpy"
+        "-DARCHIVE=${CMAKE_SOURCE_DIR}/build/th095.dat"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/replay-lv5-3"
+        -P "${CMAKE_SOURCE_DIR}/tests/replay_lv5_3.cmake")
+    set_tests_properties(replay-lv5-3 PROPERTIES TIMEOUT 60
+        SKIP_REGULAR_EXPRESSION "Replay fixture unavailable")
     if(EXISTS "${CMAKE_SOURCE_DIR}/build/th095.dat")
         add_test(NAME replay-roundtrip COMMAND th95 --replay-roundtrip-test
             "${CMAKE_CURRENT_BINARY_DIR}/replay-roundtrip"
@@ -124,7 +138,8 @@ if(BUILD_TESTING)
             --game "$<TARGET_FILE:th95>"
             --archive "${CMAKE_SOURCE_DIR}/build/th095.dat"
             --replays "${CMAKE_SOURCE_DIR}/th95样本/全通关REPLAY"
-            --retail-baselines "${TH95_RETAIL_BASELINES}")
+            --retail-baselines "${TH95_RETAIL_BASELINES}"
+            --levels 1 2 3 4)
         set_tests_properties(replay-lv1-lv4-alignment PROPERTIES TIMEOUT 120)
     endif()
     set(lv1_replay "${CMAKE_CURRENT_SOURCE_DIR}/build/replay/th95_01.rpy")
