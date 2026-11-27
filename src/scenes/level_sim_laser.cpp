@@ -44,7 +44,7 @@ void LevelSimulation::spawnStraightLaser(Enemy &enemy, Thread &thread,
                                             : command.number(index);
     };
     const auto n = [&](int index) {
-        return command.mask & (1u << index) ? int(variable(enemy, thread, command.integer(index)))
+        return command.mask & (1u << index) ? integerVariable(enemy, thread, command.integer(index))
                                             : command.integer(index);
     };
     Laser laser;
@@ -76,7 +76,7 @@ void LevelSimulation::spawnRotatingLaser(Enemy &enemy, Thread &thread,
                                             : command.number(index);
     };
     const auto n = [&](int index) {
-        return command.mask & (1u << index) ? int(variable(enemy, thread, command.integer(index)))
+        return command.mask & (1u << index) ? integerVariable(enemy, thread, command.integer(index))
                                             : command.integer(index);
     };
     Laser laser;
@@ -99,6 +99,83 @@ void LevelSimulation::spawnRotatingLaser(Enemy &enemy, Thread &thread,
     laser.followPhotoTarget = (n(10) & 1) != 0;
     laser.state = Laser::Startup;
     laser.width = 2.0f;
+    initializeLaserAnimations(laser, m_bulletAnimations, &m_seed, timeScale);
+    m_lasers.push_back(std::move(laser));
+}
+
+void LevelSimulation::spawnMovingLaser(Enemy &enemy, Thread &thread,
+                                       const format::EclCommand &command)
+{
+    const auto f = [&](int index) {
+        return command.mask & (1u << index) ? variable(enemy, thread, int(command.number(index)))
+                                            : command.number(index);
+    };
+    const auto n = [&](int index) {
+        return command.mask & (1u << index) ? integerVariable(enemy, thread, command.integer(index))
+                                            : command.integer(index);
+    };
+    // ECL 153 constructs the retail moving-laser object. Its first two
+    // operands select the body/tail ANM pair; the remaining operands are the
+    // angle, travel length/speed, width and four state durations.
+    Laser laser;
+    laser.id = m_nextId++;
+    laser.rotating = true;
+    laser.x = num::add(enemy.worldX, enemy.shotX);
+    laser.y = num::add(enemy.worldY, enemy.shotY);
+    laser.type = n(0);
+    laser.color = n(1);
+    laser.angle = normalizeAngle(f(2));
+    laser.maximumLength = f(3);
+    laser.length = 0.0f;
+    laser.speed = 8.0f;
+    laser.maximumWidth = f(4);
+    laser.startupDuration = n(5);
+    laser.growthDuration = n(6);
+    laser.sustainDuration = n(7);
+    laser.fadeDuration = n(8);
+    laser.angularVelocity = normalizeAngle(f(9));
+    laser.followPhotoTarget = (n(10) & 1) != 0;
+    laser.state = Laser::Startup;
+    laser.width = 2.0f;
+    initializeLaserAnimations(laser, m_bulletAnimations, &m_seed, timeScale);
+    m_lasers.push_back(std::move(laser));
+}
+
+void LevelSimulation::spawnAdvancedLaser(Enemy &enemy, Thread &thread,
+                                          const format::EclCommand &command, int variant)
+{
+    const auto f = [&](int index) {
+        return command.mask & (1u << index) ? variable(enemy, thread, int(command.number(index)))
+                                            : command.number(index);
+    };
+    const auto n = [&](int index) {
+        return command.mask & (1u << index) ? integerVariable(enemy, thread, command.integer(index))
+                                            : command.integer(index);
+    };
+    Laser laser;
+    laser.id = m_nextId++;
+    laser.rotating = true;
+    laser.x = num::add(enemy.worldX, enemy.shotX);
+    laser.y = num::add(enemy.worldY, enemy.shotY);
+    laser.type = n(0);
+    laser.color = n(1);
+    laser.angle = normalizeAngle(f(2));
+    laser.maximumLength = f(3);
+    laser.length = laser.maximumLength;
+    laser.maximumWidth = f(4);
+    laser.startupDuration = n(5);
+    laser.growthDuration = n(6);
+    laser.sustainDuration = n(7);
+    laser.fadeDuration = n(8);
+    laser.angularVelocity = normalizeAngle(f(9));
+    laser.followPhotoTarget = (n(10) & 1) != 0;
+    // 0x9B/0x9D carry moving-origin components in operands 11 and 12;
+    // their fixed constructor parameter is respectively 2.0 and 5.0.
+    laser.vx = f(11);
+    laser.vy = f(12);
+    laser.speed = variant == 155 ? 2.0f : 5.0f;
+    laser.state = Laser::Startup;
+    laser.width = 0.0f;
     initializeLaserAnimations(laser, m_bulletAnimations, &m_seed, timeScale);
     m_lasers.push_back(std::move(laser));
 }

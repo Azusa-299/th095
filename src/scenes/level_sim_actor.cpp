@@ -171,6 +171,30 @@ void LevelSimulation::runCallback(Enemy &enemy, Thread &thread, int callback)
         }
         return;
     }
+    if (callback == 7) {
+        const float x = numeric::add(320.0f,
+            numeric::add(enemy.x, numeric::mul(numeric::cos(enemy.angle), 24.0f)));
+        const float y = numeric::add(16.0f,
+            numeric::add(enemy.y, numeric::mul(numeric::sin(enemy.angle), 24.0f)));
+        auto first = std::find_if(m_independentAnimations.begin(), m_independentAnimations.end(),
+            [&](const auto &entry) {
+                return entry.id == enemy.independentAnimations[0] && entry.animation.alive();
+            });
+        if (first == m_independentAnimations.end()) return;
+        first->animation.setOffset(x, y);
+        first->animation.setRotation(enemy.angle);
+        for (auto &entry : m_independentAnimations) {
+            if (entry.id != enemy.independentAnimations[1] || !entry.animation.alive()) continue;
+            entry.animation.setOffset(x, y);
+            entry.animation.setRotation(first->animation.rotation());
+            break;
+        }
+        return;
+    }
+    if (callback == 11) {
+        timeScale = thread.floats[7];
+        return;
+    }
     if (callback != 6) {
         recordFault(vm::Fault::MissingService, 119, 0, callback);
         return;

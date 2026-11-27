@@ -21,6 +21,17 @@ float LevelSimulation::normalizeAngle(float angle)
 // 0x4115A0 and one Hermite callback at 0x411600; the frame tail in
 // level_sim_actor.cpp runs them.
 
+int LevelSimulation::integerVariable(Enemy &enemy, Thread &thread, int id)
+{
+    if (id >= 10000 && id <= 10007) return thread.integers[id - 10000];
+    if (id >= 10020 && id <= 10023) return thread.counters[id - 10020];
+    if (id >= 10036 && id <= 10039) return thread.intArguments[id - 10036];
+    if (id >= 10044 && id <= 10047) return m_globalIntegers[id - 10044];
+    if (id == 10016) return int(random() & 0x7fffffffu);
+    if (id == 10018) return static_cast<int32_t>(random());
+    return numeric::truncToInt(variable(enemy, thread, id));
+}
+
 float LevelSimulation::variable(Enemy &enemy, Thread &thread, int id)
 {
     if (debugRandomDraws() && (id == 10016 || id == 10017 || id == 10018 || id == 10019 || id == 10065))
@@ -47,6 +58,11 @@ float LevelSimulation::variable(Enemy &enemy, Thread &thread, int id)
     case 10031: return 0;
     case 10032: return numeric::atan2(numeric::sub(playerY, enemy.y), numeric::sub(playerX, enemy.x));
     case 10033: return float(enemy.photoCount);
+    case 10034: {
+        const auto dx = numeric::wide(playerX) - enemy.worldX;
+        const auto dy = numeric::wide(playerY) - enemy.worldY;
+        return numeric::narrow(std::sqrt(dx * dx + dy * dy));
+    }
     case 10052: return enemy.angle;
     case 10053: return enemy.angularVelocity;
     case 10054: return enemy.speed;
@@ -62,6 +78,7 @@ float LevelSimulation::variable(Enemy &enemy, Thread &thread, int id)
         const Enemy *target = photoTarget(0);
         return target ? target->worldX : 0.0f;
     }
+    case 10084: return float(attempts);
     case 10083: {
         const Enemy *target = photoTarget(0);
         return target ? target->worldY : 0.0f;
@@ -131,13 +148,13 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
                                                   : command.number(index);
     };
     const auto n = [&](int index) {
-        return command.mask & (1u << (index + 1)) ? int(variable(enemy, thread, command.integer(index)))
+        return command.mask & (1u << (index + 1)) ? integerVariable(enemy, thread, command.integer(index))
                                                   : command.integer(index);
     };
     const int rawType = command.integer(0) & 65535;
     const int rawColor = (unsigned(command.integer(0)) >> 16) & 65535;
-    const int type = command.mask & 1 ? int(variable(enemy, thread, rawType)) : rawType;
-    const int color = command.mask & 2 ? int(variable(enemy, thread, rawColor)) : rawColor;
+    const int type = command.mask & 1 ? integerVariable(enemy, thread, rawType) : rawType;
+    const int color = command.mask & 2 ? integerVariable(enemy, thread, rawColor) : rawColor;
     const int count = n(1);
     const int layers = n(2);
     const int mode = command.opcode - 86;
@@ -306,7 +323,7 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                                                 : command.number(index);
         };
         const auto n = [&](int index) {
-            return command.mask & (1u << index) ? int(variable(enemy, thread, command.integer(index)))
+            return command.mask & (1u << index) ? integerVariable(enemy, thread, command.integer(index))
                                                 : command.integer(index);
         };
         const auto put = [&](float value, bool integer) {
@@ -749,6 +766,9 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             case 2: case 3: case 4: case 5: case 6:
                 runCallback(enemy, thread, command.integer(0));
                 break;
+            case 7:
+                runCallback(enemy, thread, 7);
+                break;
             default:
                 recordFault(vm::Fault::MissingService, command.opcode, command.offset, n(0));
                 break;
@@ -758,6 +778,7 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             thread.callback = n(0) < 0 ? -1 : n(0);
             break;
         case 124: enemy.word566 = n(0); break;
+        case 132: enemy.renderGroup = n(0); break;
         case 141: requiredPhotos = n(0); break;
         case 142:
             if (!cleared) {
@@ -820,6 +841,9 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                 }
             break;
         }
+        case 153: spawnMovingLaser(enemy, thread, command); break;
+        case 155: spawnAdvancedLaser(enemy, thread, command, 155); break;
+        case 157: spawnAdvancedLaser(enemy, thread, command, 157); break;
         default:
             recordFault(vm::Fault::UnsupportedInstruction, command.opcode, command.offset);
             break;

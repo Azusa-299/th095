@@ -63,6 +63,7 @@ public:
         float minX=-192,minY=0,maxX=192,maxY=448,shotX=0,shotY=0;
         float hitWidth=24,hitHeight=24;int moveMode=0,ease=0,animation=2,lastDirection=-1;
         int photoCount=0,shotSound=7,transformSound=24;
+        int renderGroup=0;
         // Retail words enemy+10330 (ECL 112) and enemy+566 (ECL 124). Both are
         // read by later engine paths that LV2 does not exercise, so they are
         // stored as-is until those consumers are ported.
@@ -229,6 +230,7 @@ public:
 private:
     static float normalizeAngle(float angle);
     float variable(Enemy&,Thread&,int id);
+    int integerVariable(Enemy&,Thread&,int id);
     void assign(Enemy&,Thread&,int id,float value,bool integer);
     void run(Enemy&,Thread&);
     void advanceInterpolation(Enemy&,Thread&);
@@ -265,6 +267,8 @@ private:
     void advanceBulletsAndCollisions(bool shutterFrozen);
     void spawnStraightLaser(Enemy&,Thread&,const format::EclCommand&,bool aimed);
     void spawnRotatingLaser(Enemy&,Thread&,const format::EclCommand&);
+    void spawnMovingLaser(Enemy&,Thread&,const format::EclCommand&);
+    void spawnAdvancedLaser(Enemy&,Thread&,const format::EclCommand&,int);
     void advanceLasers();
     int laserPhotoCount() const;
     void eraseLasers();
