@@ -21,7 +21,8 @@ public:
               format::ScoreProfile* profile=nullptr,
               const std::filesystem::path& replayPath={},
               const std::filesystem::path& dataDirectory={},
-              const format::GameConfig* config=nullptr);
+              const format::GameConfig* config=nullptr,
+              const std::string& archiveReplayName={});
     Result update(platform::InputState input);
     // Animate the loaded scene behind the closing mission page before gameplay starts.
     void advanceEntrance();
@@ -174,6 +175,9 @@ private:
         // CPU copy including the three-pixel white border, BGR triples.
         std::vector<uint8_t> pixels;
         int pixelWidth=0,pixelHeight=0;
+        // Retail copies the active spell-card text into the shot's comment at
+        // shutter time; the mission page later prints it above the preview.
+        std::string comment;
     };
     void stageShotRecord(Photograph &photo);
     void applyBestShot(int slot);

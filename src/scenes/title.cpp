@@ -156,9 +156,23 @@ void TitleScene::queueReplayPlayback(const std::filesystem::path &path)
 {
     if(!m_replayActive||path.empty())return;
     m_pendingReplayPath=path;
+    m_demoReplayPending=-1;
+    m_demoReplayActive=-1;
     m_replayStartDelay=40;
     m_replayActive=false;
     m_replayCloseTicks=-1;
+}
+void TitleScene::queueDemoPlayback()
+{
+    const std::string name="demo"+std::to_string(m_demoIndex)+".rpy";
+    if(!m_archive||!m_archive->find(name))return;
+    m_demoReplayPending=m_demoIndex;
+    m_demoIndex=(m_demoIndex+1)%3;
+    m_pendingReplayPath.clear();
+    m_replayStartDelay=40;
+    m_replayActive=false;
+    m_replayCloseTicks=-1;
+    log::print("info : attract demo %s\r\n",name.c_str());
 }
 
 void TitleScene::renderReplayEntranceLayer(IDirect3DDevice9 *device,int layer) const
@@ -338,6 +352,8 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
         constexpr int playbackLeadTicks=30;
         if(m_replayStartDelay==playbackLeadTicks){
             m_replayPath.swap(m_pendingReplayPath);
+            m_demoReplayActive=m_demoReplayPending;
+            m_demoReplayPending=-1;
             m_replayEntrance=true;
         }
         fadeReplayEntrance=m_replayStartDelay==0;
@@ -382,15 +398,27 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
     } else {
         updateHelp({}); // Retire Help panels while the title fades back in.
         if(m_active&&!m_inMissionSelect&&!m_replayEntrance&&m_menuDelay==0) {
-            // Retail uses the shared menu repeat masks: the pressed edge moves
-            // immediately, then the platform's 26/8 cadence takes over.
-            int target=m_selected;
-            if(platformInput.up||platformInput.upRepeat)--target;
-            if(platformInput.down||platformInput.downRepeat)++target;
-            target=(target+kItemCount)%kItemCount;
-            if(target!=m_selected){select(target);m_audio.playSelect();}
-            if(cancel){m_audio.playCancel();if(m_selected==5)m_quit=true;else select(5);}
-            else if(confirm)activate();
+            // Retail counts idle main-menu frames and starts demo/demo0..2.rpy
+            // after 1800. Only the demo-interrupt buttons (shoot/bomb/menu/Q/S/
+            // Enter, mask 0x160b) reset the counter; directions do not.
+            const bool demoInterrupt=platformInput.rawButtonsValid
+                ?(platformInput.rawButtons&0x160Bu)!=0
+                :(platformInput.confirm||platformInput.cancel||platformInput.shoot||platformInput.showRate);
+            if(demoInterrupt)m_demoWait=0;
+            else if(++m_demoWait>=1800){m_demoWait=0;queueDemoPlayback();}
+            // The demo request breaks out of the retail state before its
+            // confirm block, so this frame does not also activate a menu row.
+            if(m_replayStartDelay==0) {
+                // Retail uses the shared menu repeat masks: the pressed edge moves
+                // immediately, then the platform's 26/8 cadence takes over.
+                int target=m_selected;
+                if(platformInput.up||platformInput.upRepeat)--target;
+                if(platformInput.down||platformInput.downRepeat)++target;
+                target=(target+kItemCount)%kItemCount;
+                if(target!=m_selected){select(target);m_audio.playSelect();}
+                if(cancel){m_audio.playCancel();if(m_selected==5)m_quit=true;else select(5);}
+                else if(confirm)activate();
+            }
         }
     }
     if(++m_frames==30){m_active=true;select(0);}

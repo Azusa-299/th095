@@ -14,7 +14,8 @@
 namespace th95::scene {
 bool LevelScene::load(Archive&a,IDirect3DDevice9*d,int mission,platform::Audio*audio,
                       format::ScoreProfile*profile,const std::filesystem::path&replayPath,
-                      const std::filesystem::path&dataDirectory,const format::GameConfig*config){
+                      const std::filesystem::path&dataDirectory,const format::GameConfig*config,
+                      const std::string&archiveReplayName){
     m_loaded=false;m_result=Result::Failed;m_audio=audio;
     m_profile=profile;m_profileAttempts=0;m_profileCommitted=false;
     m_device=d;m_gameConfig=config;
@@ -24,9 +25,13 @@ bool LevelScene::load(Archive&a,IDirect3DDevice9*d,int mission,platform::Audio*a
 
     // A replay supplies the level and scene pair; retail indexes the scene
     // table with those two bytes rather than trusting the echoed global id.
-    if(!replayPath.empty()){
+    if(!replayPath.empty()||!archiveReplayName.empty()){
         format::Replay replay;
-        if(!format::readReplay(replayPath,replay))return false;
+        // Demo replays are archive entries (demo0..2.rpy), not loose files.
+        const bool decoded=archiveReplayName.empty()
+            ?format::readReplay(replayPath,replay)
+            :format::readReplay(extract(a,archiveReplayName.c_str()),replay);
+        if(!decoded)return false;
         const SceneEntry*entry=sceneEntryAt(replay.header.level,replay.header.scene);
         if(!entry)return false;
         m_replay=std::move(replay);
@@ -37,7 +42,7 @@ bool LevelScene::load(Archive&a,IDirect3DDevice9*d,int mission,platform::Audio*a
     m_mission=m_levelProfile.id;
     m_sceneBgm=m_levelProfile.bgm;
     // reset() restarts the recording; playback must keep the loaded stream.
-    m_replayMode=replayPath.empty()?ReplayMode::Record:ReplayMode::Play;
+    m_replayMode=(replayPath.empty()&&archiveReplayName.empty())?ReplayMode::Record:ReplayMode::Play;
     m_profileHigh=profile&&profile->present(mission)?int(profile->field(mission,16)):0;
     m_profileTotal=0;if(profile)for(int i=0;i<120;++i)m_profileTotal+=profile->field(i,16);
     format::MissionMessages messages;if(messages.parse(extract(a,"mission.msg")))m_codePage=messages.codePage();

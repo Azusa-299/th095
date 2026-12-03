@@ -90,6 +90,14 @@ bool readReplay(const std::filesystem::path &path, Replay &out)
     if (!loadFile(path, data)) {
         return false;
     }
+    return readReplay(data, out);
+}
+
+bool readReplay(const std::vector<uint8_t> &data, Replay &out)
+{
+    if (data.size() < kContainerSize) {
+        return false;
+    }
     if (u32(data.data()) != kMagic) {
         return false;
     }

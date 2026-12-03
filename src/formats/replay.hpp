@@ -54,6 +54,9 @@ struct ReplaySlot {
 // Reads and decodes one replay container. Returns false for bad magic,
 // truncated payloads, or a decoded body shorter than its declared header.
 bool readReplay(const std::filesystem::path &path, Replay &out);
+// Same decoder for a container already in memory. The title demo replays live
+// inside th095.dat, so the level cannot read them through the loose-file path.
+bool readReplay(const std::vector<uint8_t> &data, Replay &out);
 
 // Writes the container in the retail order: LZSS, XOR with (61,122,128),
 // then XOR with (170,225,1024). The optional "USER" metadata chunks follow

@@ -96,10 +96,20 @@ public:
         path.swap(m_replayPath);
         return path;
     }
+    // The attract demo lives inside the archive, so it is handed to the level
+    // as an entry name ("demo0.rpy") rather than a loose replay path.
+    std::string consumeDemoReplay()
+    {
+        if(m_demoReplayActive<0)return {};
+        const std::string name="demo"+std::to_string(m_demoReplayActive)+".rpy";
+        m_demoReplayActive=-1;
+        return name;
+    }
 private:
     static constexpr int kItemCount=6;
     void select(int index);
     void activate();
+    void queueDemoPlayback();
     void returnFromHelp();
     void status(const wchar_t *message);
     void updateReplayBrowser(const platform::InputState &input);
@@ -123,6 +133,8 @@ private:
     std::filesystem::path m_replayPath,m_pendingReplayPath,m_dataDirectory;
     int m_replayPage=0,m_replayCursor=0,m_replayTicks=0,m_replayRemember=0;
     int m_replayStartDelay=0;
+    // Retail starts demo/demo0..2.rpy after 1800 idle main-menu frames.
+    int m_demoWait=0,m_demoIndex=0,m_demoReplayPending=-1,m_demoReplayActive=-1;
     // Retail keeps 104/105 on screen while their interrupt-1 fade-out runs.
     int m_replayCloseTicks=-1;
     bool m_replayEntrance=false;

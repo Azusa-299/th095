@@ -75,10 +75,27 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
             // is read by the level when it resets.
             if(m_level.load(*m_archive,m_device,0,&m_title.audio(),&m_profile,replay,
                             m_bgmPath.parent_path(),&m_title.config())) {
+                m_levelIsDemo=false;
                 const char *bgm=m_level.bgmName();
                 if(bgm&&*bgm&&m_title.audio().load(*m_archive,m_bgmPath,bgm))m_title.audio().start();
                 m_phase=Phase::Level;
                 log::print("info : title replay -> %s\r\n",replay.filename().string().c_str());
+            } else {
+                m_phase=Phase::Failed;
+            }
+            return;
+        }
+        const auto demo=m_title.consumeDemoReplay();
+        if(!demo.empty()) {
+            // Attract demos are archive entries; playback ends back on the main
+            // menu rather than the replay browser.
+            if(m_level.load(*m_archive,m_device,0,&m_title.audio(),&m_profile,{},
+                            m_bgmPath.parent_path(),&m_title.config(),demo)) {
+                m_levelIsDemo=true;
+                const char *bgm=m_level.bgmName();
+                if(bgm&&*bgm&&m_title.audio().load(*m_archive,m_bgmPath,bgm))m_title.audio().start();
+                m_phase=Phase::Level;
+                log::print("info : attract demo -> %s\r\n",demo.c_str());
             } else {
                 m_phase=Phase::Failed;
             }
@@ -188,7 +205,7 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
         else if(result==LevelScene::Result::ReturnToTitle) {
             // A replay replaces the title track with the scene's cue; restore it.
             if(m_title.audio().load(*m_archive,m_bgmPath))m_title.audio().start();
-            if(m_level.playingReplay()) {
+            if(m_level.playingReplay()&&!m_levelIsDemo) {
                 // Retail playback ends back on the replay list (title mode 2),
                 // not the main menu: reopen the forty-entry page, which restores
                 // the page/cursor of the slot that started the playback.
@@ -199,9 +216,11 @@ void StartupScene::update(double deltaSeconds, const platform::InputState &input
                     log::print("error : replay list reopen failed; returning to title\r\n");
                 }
             } else {
+                // Attract demos return to the main menu, not the replay list.
                 m_title.leaveMissionSelect();
-                log::print("info : LV1 -> title\r\n");
+                log::print(m_levelIsDemo?"info : attract demo -> title\r\n":"info : LV1 -> title\r\n");
             }
+            m_levelIsDemo=false;
             m_phase = Phase::Title;
         }
     }
