@@ -40,7 +40,7 @@ public:
     // retail routine stages the winning photo for the next retail routine flush and stores the
     // retail routine checksum in the SC record's +64 word.
     void stageBestshot(int mission,int width,int height,uint32_t score,float rate,
-                       const std::vector<uint8_t> &pixels);
+                       const std::vector<uint8_t> &pixels,const std::string &comment);
     // retail routine always runs retail routine before the game object is freed. The port only
     // rewrites a profile that holds something, so an unreadable file is kept.
     bool hasData() const;

@@ -124,10 +124,10 @@ std::vector<uint8_t> ScoreProfile::serialize() const
     return out;
 }
 void ScoreProfile::stageBestshot(int mission,int width,int height,uint32_t score,float rate,
-                                 const std::vector<uint8_t> &pixels)
+                                 const std::vector<uint8_t> &pixels,const std::string &comment)
 {
     if(mission<0||mission>=120)return;
-    auto file=buildBestshotFile(mission,width,height,score,rate,pixels);
+    auto file=buildBestshotFile(mission,width,height,score,rate,pixels,comment);
     if(file.empty())return;
     // The header and the 80 zero metadata bytes are the first 104 bytes.
     setField(mission,64,bestshotChecksum(file.data(),file.data()+24,pixels));

@@ -19,6 +19,7 @@ void LevelScene::beginPhoto(){
     auto&p=m_photographs[m_photoSlot];p.captured=false;p.digits={};p.score=m_sim.lastPhotoScore;
     p.timestamp=0;p.rate=0;
     p.pixels.clear();p.pixelWidth=p.pixelHeight=0;
+    p.comment=m_sim.spellActive?m_sim.spellName:std::string();
     p.animation.start(m_photo,2*m_photoSlot,m_captureX,m_captureY);
     m_photoResultX=m_sim.playerY>=224||m_sim.playerX>=0?160:352;
     m_photoResultOccluded=false;
@@ -96,7 +97,7 @@ void LevelScene::stageShotRecord(Photograph &photo)
     m_profile->setField(mission,60,photo.timestamp);
     m_profile->setField(mission,76,rateBits);
     m_profile->stageBestshot(mission,photo.pixelWidth,photo.pixelHeight,
-                             uint32_t(photo.score),photo.rate,photo.pixels);
+                             uint32_t(photo.score),photo.rate,photo.pixels,photo.comment);
     log::print("info : bestshot staged mission %d %dx%d score %d\r\n",
                mission,photo.pixelWidth,photo.pixelHeight,photo.score);
 }
@@ -114,7 +115,8 @@ void LevelScene::applyBestShot(int slot)
     m_profile->setField(m_mission,24,score);
     m_profile->setField(m_mission,60,photo.timestamp);
     m_profile->setField(m_mission,76,rateBits);
-    m_profile->stageBestshot(m_mission,photo.pixelWidth,photo.pixelHeight,score,photo.rate,photo.pixels);
+    m_profile->stageBestshot(m_mission,photo.pixelWidth,photo.pixelHeight,score,photo.rate,
+                             photo.pixels,photo.comment);
     // 0x4294C0 sets +28192 = 120; 0x429C80 prints "BestShot was overwrited!"
     // at (212,224) while it counts down.
     m_bestOverwriteTicks=120;

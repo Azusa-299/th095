@@ -21,9 +21,13 @@ public:
     // retail routine sum over header, metadata and decoded pixels, compared with the
     // SC record's +64 word by retail routine.
     uint32_t checksum() const {return m_checksum;}
+    // The 80 byte metadata block is the scene comment shown on the mission page;
+    // it holds the encoded spell-card text captured with the photo.
+    const std::string &comment() const {return m_comment;}
 private:
     int m_width=0,m_height=0;
     uint32_t m_checksum=0;
+    std::string m_comment;
     std::vector<uint8_t> m_pixels;
 };
 
@@ -32,8 +36,9 @@ std::string bestshotFileName(int mission);
 // retail routine is applied to each segment separately.
 uint32_t bestshotChecksum(const uint8_t *header24,const uint8_t *metadata80,
                           const std::vector<uint8_t> &pixels);
-// Builds the 24 byte header + 80 zero metadata block + compressed BGR
+// Builds the 24 byte header + 80 byte comment block + compressed BGR
 // payload. pixels must hold width*height*3 tightly packed BGR triples.
 std::vector<uint8_t> buildBestshotFile(int mission,int width,int height,uint32_t score,
-                                       float rate,const std::vector<uint8_t> &pixels);
+                                       float rate,const std::vector<uint8_t> &pixels,
+                                       const std::string &comment);
 } // namespace th95::format

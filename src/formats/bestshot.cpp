@@ -1,4 +1,5 @@
 #include "bestshot.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -33,7 +34,8 @@ uint32_t bestshotChecksum(const uint8_t *header24,const uint8_t *metadata80,
     return chunkSum(header24,24)+chunkSum(metadata80,80)+chunkSum(pixels.data(),pixels.size());
 }
 std::vector<uint8_t> buildBestshotFile(int mission,int width,int height,uint32_t score,
-                                       float rate,const std::vector<uint8_t> &pixels)
+                                       float rate,const std::vector<uint8_t> &pixels,
+                                       const std::string &comment)
 {
     if(width<=0||height<=0||width>0xFFFF||height>0xFFFF||
        pixels.size()!=std::size_t(width)*std::size_t(height)*3)return {};
@@ -52,6 +54,9 @@ std::vector<uint8_t> buildBestshotFile(int mission,int width,int height,uint32_t
     const auto packed=lzss::encode(pixels);
     std::vector<uint8_t> out(header.begin(),header.end());
     out.resize(24+80,0);
+    // The retail comment buffer is 0x50 bytes; strcpy leaves the trailing
+    // bytes at their zeroed state, so long text is truncated to 79 bytes.
+    std::memcpy(out.data()+24,comment.data(),std::min<std::size_t>(comment.size(),79));
     out.insert(out.end(),packed.begin(),packed.end());
     return out;
 }
@@ -99,6 +104,12 @@ bool Bestshot::parse(const std::vector<uint8_t> &bytes)
     std::array<uint8_t,80> metadata{};
     if(mode!=1)std::memcpy(metadata.data(),bytes.data()+24,80);
     m_checksum=bestshotChecksum(bytes.data(),metadata.data(),source);
+    if(mode!=1) {
+        const auto *text=bytes.data()+24;
+        std::size_t length=0;
+        while(length<80&&text[length])++length;
+        m_comment.assign(reinterpret_cast<const char *>(text),length);
+    }
     m_width=width;m_height=height;m_pixels=std::move(page);
     return true;
 }
