@@ -58,10 +58,40 @@ inline bool finite(float v) { return std::isfinite(wide(v)); }
 // Transcendentals at extended precision, rounded to the stored width
 // ---------------------------------------------------------------------------
 
-inline float sin(float v) { return narrow(std::sin(wide(v))); }
-inline float cos(float v) { return narrow(std::cos(wide(v))); }
-inline float tan(float v) { return narrow(std::tan(wide(v))); }
-inline float atan2(float y, float x) { return narrow(std::atan2(wide(y), wide(x))); }
+// Retail evaluates every polar->cartesian conversion and angle query with the
+// x87 fsin/fcos/fpatan instructions on the 80-bit stack. glibc's long-double
+// libm (sinl/cosl/atan2l) is accurate but not bit-identical to those hardware
+// results, and a one-ulp difference per frame drifts the camera or an enemy by
+// a whole unit over a few thousand ticks. Reproduce the FPU instructions so
+// the port matches retail bit for bit.
+inline f80 sinExtended(f80 v) {
+    f80 result;
+    __asm__ __volatile__("fldt %1\n\tfsin\n\tfstpt %0" : "=m"(result) : "m"(v));
+    return result;
+}
+inline f80 cosExtended(f80 v) {
+    f80 result;
+    __asm__ __volatile__("fldt %1\n\tfcos\n\tfstpt %0" : "=m"(result) : "m"(v));
+    return result;
+}
+inline f80 atan2Extended(f80 y, f80 x) {
+    f80 result;
+    __asm__ __volatile__("fldt %1\n\tfldt %2\n\tfpatan\n\tfstpt %0"
+                         : "=m"(result) : "m"(y), "m"(x));
+    return result;
+}
+inline f80 tanExtended(f80 v) {
+    f80 result;
+    // fptan leaves tan(x) in st(1) and pushes 1.0 into st(0); drop the 1.0.
+    __asm__ __volatile__("fldt %1\n\tfptan\n\tfstp %%st(0)\n\tfstpt %0"
+                         : "=m"(result) : "m"(v));
+    return result;
+}
+
+inline float sin(float v) { return narrow(sinExtended(wide(v))); }
+inline float cos(float v) { return narrow(cosExtended(wide(v))); }
+inline float tan(float v) { return narrow(tanExtended(wide(v))); }
+inline float atan2(float y, float x) { return narrow(atan2Extended(wide(y), wide(x))); }
 inline float asin(float v) { return narrow(std::asin(wide(v))); }
 inline float acos(float v) { return narrow(std::acos(wide(v))); }
 inline float sqrt(float v) { return narrow(std::sqrt(wide(v))); }
