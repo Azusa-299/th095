@@ -75,6 +75,7 @@ bool MissionSelectScene::load(Archive &archive,IDirect3DDevice9 *device,platform
 {
     m_archive=&archive;m_device=device;m_audio=audio;m_result=Result::Failed;
     m_loaded=false;m_closing=false;m_ticks=0;m_commentTicks=-1;m_faceId=-1;m_showRate=false;
+    m_detailsRevealTicks=-1;m_photoSlideLabel=-1;m_photoSlideArmed=false;
     m_cheatProgress=-1;
     m_displayLines={};m_pendingLines={};
     m_profileSource=profile;
@@ -83,7 +84,7 @@ bool MissionSelectScene::load(Archive &archive,IDirect3DDevice9 *device,platform
         m_group=std::clamp(m_profile.savedGroup(),0,visibleGroups()-1);
         m_indices[m_group]=std::clamp(m_profile.savedScene(),0,kMissionCounts[m_group]-1);
     }
-    m_ui={};m_comments={};m_outgoing.clear();
+    m_ui={};m_comments={};m_outgoing.clear();m_comment82={};
     if(!m_title.load(archive,"title.anm",device)||!m_text.load(archive,"text.anm",device)||
        !m_ascii.load(archive,"ascii.anm",device)||
        !m_messages.parse(extract(archive,"mission.msg")))return false;
@@ -96,6 +97,7 @@ bool MissionSelectScene::load(Archive &archive,IDirect3DDevice9 *device,platform
     if(!m_blankPhoto.loadData(blank,"empty best photo",device)||
        !m_title.bindExternalPage(1,&m_blankPhoto)||!m_title.bindExternalPage(2,&m_caption)||
        !m_title.bindExternalPage(3,&m_face)||!m_title.bindExternalPage(4,&m_faceText)||
+       !m_title.bindExternalTexture(13,&m_commentPage)||
        !m_text.bindExternalTexture(0,&m_commentAtlas))return false;
     // Page 1 also accepts a raw texture for the loaded best shot; the blank
     // black page above stays as the fallback when no file can be read.
@@ -204,7 +206,7 @@ void MissionSelectScene::ascii(IDirect3DDevice9 *device,const char *text,float x
         x+=9.0f*scale;
     }
 }
-bool MissionSelectScene::refreshDetails() {
+bool MissionSelectScene::refreshDetails(bool groupChange,int groupDirection) {
     const auto *mission=m_messages.find(m_group,missionIndex());
     const auto accumulated=m_profile.field(selected(),16);
     const bool reached=groupUnlocked()&&accumulated!=0&&accumulated>=(mission?mission->minimumScore:0);
@@ -225,17 +227,26 @@ bool MissionSelectScene::refreshDetails() {
         // play 4 directly or the character stays invisible.
         m_ui[21].interrupt(4);m_ui[22].interrupt(4);
     }
-    m_ui[20].interrupt(4);
+    if(groupChange) {
+        m_ui[20].interrupt(5);
+        m_detailsRevealTicks=10;
+    } else {
+        m_ui[20].interrupt(4);
+        m_detailsRevealTicks=-1;
+    }
     for(auto &comment:m_comments)comment.interrupt(1);
     m_commentTicks=0;
-    return refreshPhoto();
+    return refreshPhoto(groupChange?(groupDirection>0?10:9):-1);
 }
-bool MissionSelectScene::refreshPhoto() {    // retail routine: the file name carries the one-based group and scene, and retail routine
+bool MissionSelectScene::refreshPhoto(int photoEntry) {    // retail routine: the file name carries the one-based group and scene, and retail routine
     // uploads the decoded pixels into the page 1 slot. Missing files keep the
-    // opaque placeholder and leave sprite 18 hidden.
+    // opaque placeholder and leave sprite 18 hidden for normal scene changes;
+    // group changes still slide the black panel into place.
     const int mission=selected();
-    if(mission==m_photoMission)return true;
+    if(mission==m_photoMission&&photoEntry<0)return true;
     m_photoMission=mission;
+    m_photoSlideLabel=photoEntry;
+    m_photoSlideArmed=false;
     m_bestshot={};
     std::vector<uint8_t> pixels(256*256*4,0);
     bool shown=false;
@@ -271,10 +282,20 @@ bool MissionSelectScene::refreshPhoto() {    // retail routine: the file name ca
         else return false;
     }
     if(shown)log::print("info : Mission Select: best shot %d/%d %dx%d\r\n",m_group+1,missionIndex()+1,m_bestshot.width(),m_bestshot.height());
-    // The reveal script has already run to its delete instruction while the
-    // page waited for the details request; restart it and jump to label 2,
-    // which fades the loaded pixels up from black over thirty ticks.
-    if(shown) {
+    // Group changes rebuild the photo panel: the old 0x12 leaves on labels
+    // 7/8, while the replacement starts black at the center and enters on
+    // labels 9/10 after the cover has been restored.
+    if(photoEntry>=0) {
+        m_ui[18]={};
+        if(!start(18))return false;
+        m_ui[18].interrupt(5);
+        m_ui[19]={};
+        if(!start(19))return false;
+    } else if(shown) {
+        // The reveal script has already run to its delete instruction while
+        // the page waited for the details request; restart it and jump to
+        // label 2, which fades the loaded pixels up from black over thirty
+        // ticks.
         m_ui[18]={};
         if(!start(18))return false;
         m_ui[18].interrupt(2);
@@ -287,7 +308,26 @@ bool MissionSelectScene::refreshPhoto() {    // retail routine: the file name ca
         m_ui[19]={};
         if(!start(19))return false;
     }
-    m_ui[18].setEnabled(shown);
+    m_ui[18].setEnabled(shown||photoEntry>=0);
+    return refreshComment();
+}
+bool MissionSelectScene::refreshComment() {
+    // Retail interrupts the previous 0x82 before rebuilding it; label 1 is the
+    // scripted ten-tick fade-out, so old and new never overlap.
+    m_comment82.interrupt(1);
+    const std::string &comment=m_bestshot.comment();
+    if(!m_device||comment.empty())return true;
+    // Sprite 129 is a 512x17 strip at v=480: row 32 of a 15px pitch. The text
+    // row is centred in the 512px width, then the script scales it by 0.8.
+    std::vector<std::string> rows(33);
+    rows[32]=comment;
+    platform::Texture page;
+    if(!page.fromGameTextRows(m_device,rows,0x00EFCFCF,m_messages.codePage(),
+                              15,15,512,30,512,false,true))return false;
+    m_commentPage=std::move(page);
+    m_comment82={};
+    if(!m_comment82.start(m_title,130))return false;
+    m_comment82.setEnabled(true);
     return true;
 }
 void MissionSelectScene::toggleLock() {
@@ -301,6 +341,11 @@ void MissionSelectScene::toggleLock() {
     if(m_profileSource)m_profileSource->setField(mission,80,flags);
 }
 bool MissionSelectScene::changeGroup(int direction) {
+    if(m_ui[18].alive()) {
+        m_ui[18].interrupt(direction>0?7:8);
+        m_outgoing.push_back(std::move(m_ui[18]));
+        m_ui[18]={};
+    }
     for(int row=0;row<kMissionCounts[m_group];++row)for(int part=0;part<3;++part) {
         auto &a=m_ui[37+row*3+part];a.interrupt(direction>0?7:8);
         m_outgoing.push_back(std::move(a));a={};
@@ -316,9 +361,9 @@ bool MissionSelectScene::changeGroup(int direction) {
     for(int id:{73,74,75})m_ui[id].interrupt(2);
     // Retail refreshes the selected scene immediately on a group change, then
     // re-creates the caption and reveals it with label 4 once its texture is
-    // ready. The port loads synchronously, so refreshDetails already jumped
-    // 0x14 to label 4; label 5 would hide it and stop the VM permanently.
-    if(!refreshDetails())return false;
+    // ready. The port loads synchronously, so keep the label-5 hide and delay
+    // the label-4 reveal until the replacement photo has entered.
+    if(!refreshDetails(true,direction))return false;
     // The retail group change resets the input timer to 20; at tick 30
     // the row highlight is refreshed again.
     m_ticks=20;
@@ -326,8 +371,27 @@ bool MissionSelectScene::changeGroup(int direction) {
     return true;
 }
 void MissionSelectScene::animate() {
+    if(m_photoSlideLabel>=0) {
+        if(m_photoSlideArmed) {
+            m_ui[18].interrupt(m_photoSlideLabel);
+            m_ui[19].interrupt(1);
+            m_photoSlideLabel=-1;
+            m_photoSlideArmed=false;
+        } else {
+            m_photoSlideArmed=true;
+        }
+    }
+    if(m_detailsRevealTicks>=0) {
+        if(m_detailsRevealTicks==0) {
+            m_ui[20].interrupt(4);
+            m_detailsRevealTicks=-1;
+        } else {
+            --m_detailsRevealTicks;
+        }
+    }
     for(auto &a:m_ui)a.update();
     for(auto &a:m_comments)a.update();
+    m_comment82.update();
     for(auto &a:m_outgoing)a.update();
     m_outgoing.erase(std::remove_if(m_outgoing.begin(),m_outgoing.end(),[](const auto &a){return !a.alive();}),m_outgoing.end());
 }
@@ -379,6 +443,7 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
             // the same tick, so the fade-out overlaps the mission.
             for(auto &a:m_ui)a.interrupt(1);
             for(auto &a:m_comments)a.interrupt(1);
+            m_comment82.interrupt(1);
             m_result=Result::StartMission;
         }
         return m_result;
@@ -435,6 +500,7 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
             m_ui[rowBase].interrupt(6);
             m_ui[rowBase+1].interrupt(6);
             for(auto &a:m_comments)a.interrupt(1);
+            m_comment82.interrupt(1);
             // Retail writes state-5's timer as zero, then the common scene tail
             // advances it once on this same update. The closing branch checks
             // after its increment, so this preserves the original handoff at
@@ -446,6 +512,7 @@ MissionSelectScene::Result MissionSelectScene::update(const platform::InputState
             if(m_audio)m_audio->playCancel();
             for(auto &a:m_ui)a.interrupt(1);
             for(auto &a:m_comments)a.interrupt(1);
+            m_comment82.interrupt(1);
             m_closing=true;m_ticks=0;m_result=Result::ReturnToTitle;
         }
     }
@@ -465,12 +532,14 @@ void MissionSelectScene::renderOverlayLayer(IDirect3DDevice9 *device,int layer) 
     for(const auto &a:m_outgoing)if(a.layer()==layer)a.draw(device);
     for(const auto &a:m_ui)if(a.layer()==layer)a.draw(device);
     for(const auto &a:m_comments)if(a.layer()==layer)a.draw(device);
+    if(m_comment82.layer()==layer)m_comment82.draw(device);
 }
 void MissionSelectScene::renderLayer(IDirect3DDevice9 *device,int layer) const {
     if(!m_loaded)return;
     for(const auto &a:m_outgoing)if(a.layer()==layer)a.draw(device);
     for(const auto &a:m_ui)if(a.layer()==layer)a.draw(device);
     for(const auto &a:m_comments)if(a.layer()==layer)a.draw(device);
+    if(m_comment82.layer()==layer)m_comment82.draw(device);
     if(layer<15)return;
     // Retail prints the summary block from the select state only: sub_452630
     // tests the page state word (this+6212) and draws when it is 2. Confirm

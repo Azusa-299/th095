@@ -68,9 +68,11 @@ private:
     bool start(int script);
     void highlight();
     bool changeGroup(int direction);
-    bool refreshDetails();
+    bool refreshDetails(bool groupChange=false,int groupDirection=0);
     void refreshNumbers();
-    bool refreshPhoto();
+    bool refreshPhoto(int photoEntry=-1);
+    // Retail 0x82: centres the best shot's stored comment above the preview.
+    bool refreshComment();
     void toggleLock();
     // retail routine: the mission page summary block (total evaluation, cleared
     // scene count, selected high score, slow rate).
@@ -91,7 +93,9 @@ private:
     // memory until it writes the save on exit.
     format::ScoreProfile *m_profileSource=nullptr;
     format::Bestshot m_bestshot;
-    platform::Texture m_commentAtlas,m_photoPage;
+    platform::Texture m_commentAtlas,m_photoPage,m_commentPage;
+    // title.anm script 0x82 draws the 512x17 comment strip from page 13.
+    format::AnmAnimation m_comment82;
     std::filesystem::path m_assetDirectory;
     std::array<char,32> m_totalText{},m_successText{},m_highText{},m_slowText{},m_rateText{};
     std::array<std::string,3> m_displayLines{},m_pendingLines{};
@@ -100,6 +104,8 @@ private:
     std::vector<format::AnmAnimation> m_outgoing;
     std::array<int,12> m_indices{};
     int m_group=0,m_ticks=0,m_commentTicks=-1,m_faceId=-1,m_photoMission=-1;
+    int m_detailsRevealTicks=-1,m_photoSlideLabel=-1;
+    bool m_photoSlideArmed=false;
     COLORREF m_commentColor=0xDF8F8F;
     bool m_loaded=false,m_closing=false,m_profileMounted=false,m_showRate=false;
     // Temporary testing cheat state (Konami code typed on this page).
