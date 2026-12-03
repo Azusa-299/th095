@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "level_sim.hpp"
 #include "../formats/anm.hpp"
 #include "../numeric/numeric.hpp"
@@ -6,6 +7,7 @@
 #include <cstdlib>
 
 namespace th95::scene {
+
 namespace num = th95::numeric;
 
 namespace {
@@ -59,15 +61,7 @@ void LevelSimulation::update(const platform::InputState &input)
     m_playerSpeedScale = 1;
     advanceWorld();
     advanceChargeItems();
-    if (m_enemyEffectAnimations) {
-        for (auto &event : m_effects) {
-            if (!event.enemyAnimation) continue;
-            event.seed = seed();
-            format::AnmAnimation animation;
-            if (animation.start(*m_enemyEffectAnimations, event.script, 0, 0, event.seed, true, timeScale))
-                m_seed = animation.randomState();
-        }
-    }
+    // ECL 0x96 (op 150) opens its effect ANM inline; see level_sim_vm.cpp.
     finishTick();
 }
 
@@ -140,6 +134,10 @@ void LevelSimulation::advancePhotoResult()
 void LevelSimulation::advancePlayerAndCamera(const platform::InputState &input)
 {
     const int frame = frames++;
+    // 0x430180 returns before 0x42FF60 while level+252 bit 0x400 is set, so a
+    // scripted cutscene freezes position, camera, charge and the aim clock
+    // while the enemy and bullet tasks keep running.
+    if (m_playerLock) return;
     if (cameraState == 4) {
         if (shutterFrozen()) m_cameraClock = num::add(m_cameraClock, 1.0f);
         return;
@@ -199,7 +197,7 @@ void LevelSimulation::advancePlayerAndCamera(const platform::InputState &input)
             if (int(m_cameraClock) >= 4)
                 charge = num::max(0.0f, num::sub(charge, 1.0f / 42.0f));
             if (charge > 0.0001f) {
-                timeScale = charge >= .35f
+                    timeScale = charge >= .35f
                     ? .25f
                     : num::add(num::mul(num::div(num::sub(.35f, charge), .35f), .75f), .25f);
                 const bool inFrame = targetInFrame();
@@ -225,6 +223,11 @@ void LevelSimulation::advancePlayerAndCamera(const platform::InputState &input)
                 photoResultTicks = 60;
                 sound(44, 0, true);
                 m_cameraClock = 1;
+                // Retail runs the same result-page hold for an empty record:
+                // the player step is pinned for 35 frames and the level, enemy
+                // and bullet tasks stay skipped for 36.
+                m_shutterHold = 35;
+                m_taskFreeze = 36;
             }
         } else {
             // 0x432D10 runs from the level task (priority 11); the photo manager
@@ -265,6 +268,10 @@ void LevelSimulation::quantizePlayerPosition()
 void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
 {
     const bool diagonal = dx != 0 && dy != 0;
+    // The shutter result holds the aiming clock at 1 for 35 frames: retail's
+    // player task is skipped entirely (step scale 0) while the result page is
+    // still animating, so player+0x29C4 does not advance either.
+    const bool shutterHeld = m_shutterHold > 0;
     {
         if (m_shutterHold > 0) {
             // 0x42F190 multiplies the step by player+10776; retail holds that
@@ -296,22 +303,24 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
 
         const float elapsed = timeScale >= .99f ? 1.0f : timeScale;
         if (cameraState == 2) {
-            m_cameraClock = num::add(m_cameraClock, elapsed);
+            // player+0x29C4 is a free-running player timer. gdb on LV6-2 shows
+            // it pinned at 1 for the 36-frame result hold, then +1 (or +ts)
+            // per frame, the exit to state 3 taken on the tick after it passes
+            // 60, and the clock restarted at 0 on that same tick.
+            if (m_cameraClock >= 60) {
+                cameraState = 3;
+                m_cameraClock = 0;
+            }
+            if (!shutterHeld) m_cameraClock = num::add(m_cameraClock, elapsed);
             if (m_cameraClock >= 57 && playerAnimation == 5)
                 playerAnimation = 0;
-            if (m_cameraClock >= 96) {
-                cameraState = 3;
-                m_cameraClock = 1;
-            }
             return;
         }
         if (cameraState == 3) {
-            if (m_cameraClock >= 20) {
-                cameraState = 0;
-                m_cameraClock = 0;
-            } else {
-                m_cameraClock = num::add(m_cameraClock, elapsed);
-            }
+            // State 3 leaves at 20 and, unlike state 2, does not restart the
+            // timer: retail's clock reads 21.16 on the first state-0 frame.
+            if (m_cameraClock >= 20) cameraState = 0;
+            if (!shutterHeld) m_cameraClock = num::add(m_cameraClock, elapsed);
             return;
         }
 
@@ -376,8 +385,8 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
                 offsetX = num::mul(offsetX, m_cameraDistance);
                 offsetY = num::mul(offsetY, m_cameraDistance);
             } else {
-                offsetX = num::narrow(std::cos(num::wide(m_cameraAngle)) * m_cameraDistance);
-                offsetY = num::narrow(std::sin(num::wide(m_cameraAngle)) * m_cameraDistance);
+                offsetX = num::narrow(num::cosExtended(num::wide(m_cameraAngle)) * m_cameraDistance);
+                offsetY = num::narrow(num::sinExtended(num::wide(m_cameraAngle)) * m_cameraDistance);
             }
             targetX = num::add(playerX, offsetX);
             targetY = num::add(playerY, offsetY);
@@ -387,12 +396,12 @@ void LevelSimulation::advanceActivePlayer(float dx, float dy, bool shooting)
         {
             // 0x430AB0 clamps the camera aim to [-176,176] x [16,432] after the
             // follow step; the wider bounds belong to the aiming state (0x4328C0).
-            cameraX = num::clamp(
-                num::add(cameraX, num::mul(num::sub(targetX, cameraX), .4f)), -176.0f, 176.0f);
-            cameraY = num::clamp(
-                num::add(cameraY, num::mul(num::sub(targetY, cameraY), .4f)), 16.0f, 432.0f);
+            cameraX = num::add(cameraX, num::mul(num::sub(targetX, cameraX), .4f));
+            cameraY = num::add(cameraY, num::mul(num::sub(targetY, cameraY), .4f));
             if (focused && !m_charging)
                 m_cameraAngle = num::atan2(num::sub(cameraY, playerY), num::sub(cameraX, playerX));
+            cameraX = num::clamp(cameraX, -176.0f, 176.0f);
+            cameraY = num::clamp(cameraY, 16.0f, 432.0f);
         }
     }
 }
@@ -548,7 +557,10 @@ void LevelSimulation::advanceWorld()
         }
     }
 
-    advanceBulletsAndCollisions(frozen);
+    // 0x4059C0 keeps running during a scripted cutscene, but the managers it
+    // drives still stand still: a gdb dump of LV7-5 shows every live bullet at
+    // a fixed position from tick 240 to 246 while level+252 carries 0x500.
+    advanceBulletsAndCollisions(frozen || m_playerLock);
 }
 
 void LevelSimulation::advanceBulletsAndCollisions(bool shutterFrozen)
@@ -595,6 +607,24 @@ void LevelSimulation::hitPlayer(const CollisionSource &collision)
 
 void LevelSimulation::finishTick()
 {
+    // The effect manager runs after the level tasks, so the particle trail of
+    // ECL 0x76 service 9 draws at the very end of the frame. 0x4374B0 returns
+    // early while level+0xFC carries any of the bits 0/1/2/4/5/6 (the shutter
+    // and result pages), which keeps the effect frozen together with the rest
+    // of the world instead of consuming draws it never made. Otherwise
+    // 0x41B8A0 advances the clock by timeScale (a full step above 0.99) and the
+    // particle is spawned while int(elapsed) is below the lifetime.
+    if (m_particleTrailTotal > 0 && !shutterFrozen()) {
+        m_particleTrailElapsed += timeScale > .99f ? 1.0f : timeScale;
+        if (int(m_particleTrailElapsed) < m_particleTrailTotal) {
+            // Two 32-bit draws per particle (0x41B470 runs the 16-bit rotation
+            // twice), so four seed rotations.
+            (void)random();
+            (void)random();
+        } else {
+            m_particleTrailTotal = 0;
+        }
+    }
     m_bullets.erase(std::remove_if(m_bullets.begin(), m_bullets.end(),
                                    [](const auto &bullet) { return !bullet.alive; }),
                     m_bullets.end());
@@ -626,6 +656,24 @@ void LevelSimulation::finishTick()
         sound(44, 0, true);
     }
     if (!shutterFrozen()) m_clock = num::add(m_clock, timeScale);
+    if (m_taskFreeze > 0) --m_taskFreeze;
+}
+
+bool LevelSimulation::aimBoxHasBoss() const
+{
+    // 0x4339F0 returns the number of boss slots whose box overlaps the aim
+    // box: the centre is the camera, the half extents are half of the live
+    // photo width/height (player+0x2A0C/+0x2A10), and the boss carries an
+    // extra four-pixel half margin. 0x414580 only tests the result against
+    // zero, so an oversized box makes the boss lunge when retail would not.
+    for (const auto &enemy : m_enemies) {
+        if (!enemy.alive || !enemy.boss || enemy.hidden || enemy.spawnCircle) continue;
+        if (std::fabs(enemy.x) > 192.0f || enemy.y < 0.0f || enemy.y > 448.0f) continue;
+        if (std::fabs(num::sub(enemy.x, cameraX)) + 4 <= num::mul(photoWidth, .5f) &&
+            std::fabs(num::sub(enemy.y, cameraY)) + 4 <= num::mul(photoHeight, .5f))
+            return true;
+    }
+    return false;
 }
 
 bool LevelSimulation::targetInFrame() const

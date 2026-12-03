@@ -180,6 +180,43 @@ void LevelSimulation::spawnAdvancedLaser(Enemy &enemy, Thread &thread,
     m_lasers.push_back(std::move(laser));
 }
 
+void LevelSimulation::spawnCallbackLaser(Enemy &enemy, Thread &thread, int sustain)
+{
+    // ECL 0x76 (opcode 118) sub-services 10, 14 and 17 (0x413DF0, 0x414090 and
+    // 0x414290) all build the same LaserInf spec and differ only in the
+    // sustain timer they store at spec +0x38 (40 / 300 / 120):
+    //   position     enemy world position + shot offset
+    //   spec +0x18   context float 10079 (beam angle)
+    //   spec +0x20   context float 10080 (beam length), duplicated at +0x24
+    //   spec +0x28   16.0f (target half width), +0x2C 8.0f (half width)
+    //   spec +0x30   1, +0x34 15 (kind), +0x38 timer, +0x3C 6.0f
+    // 0x41F380 copies that spec to object +0x50 and then seeds object +0x34
+    // (angle), +0x38 (length), +0x40 (half width) and the state clock from it.
+    // The observed retail timeline for LV6-4's beam (spawn tick 241) is
+    // startup 1 frame, grow 15 frames from half width 0 to 16, active for the
+    // spec timer (300 scaled frames), fade 6 frames down to 0.
+    Laser laser;
+    laser.id = m_nextId++;
+    laser.x = num::add(enemy.worldX, enemy.shotX);
+    laser.y = num::add(enemy.worldY, enemy.shotY);
+    laser.angle = normalizeAngle(variable(enemy, thread, 10079));
+    laser.length = laser.maximumLength = variable(enemy, thread, 10080);
+    laser.width = 0.0f;
+    laser.maximumWidth = 32.0f;
+    laser.type = 15;
+    laser.color = 0;
+    laser.speed = 6.0f;
+    laser.state = Laser::Startup;
+    laser.startupDuration = 1;
+    laser.growthDuration = 15;
+    laser.sustainDuration = sustain;
+    laser.fadeDuration = 6;
+    laser.callbackBeam = true;
+    laser.tailOffset = laser.length > 0.0f ? 0.01f : 0.0f;
+    initializeLaserAnimations(laser, m_bulletAnimations, &m_seed, timeScale);
+    m_lasers.push_back(std::move(laser));
+}
+
 void LevelSimulation::advanceLasers()
 {
     const auto expired = [&](Laser &laser) {
@@ -187,7 +224,7 @@ void LevelSimulation::advanceLasers()
         if (laser.length < laser.maximumLength) {
             laser.length = num::add(laser.length, num::mul(timeScale, laser.speed));
             if (laser.length > laser.maximumLength) laser.length = laser.maximumLength;
-        } else if (!laser.rotating) {
+        } else if (!laser.rotating && !laser.callbackBeam) {
             laser.tailOffset = num::add(laser.tailOffset, num::mul(timeScale, laser.speed));
             laser.x = num::add(laser.x, num::mul(laser.vx, timeScale));
             laser.y = num::add(laser.y, num::mul(laser.vy, timeScale));
@@ -199,7 +236,9 @@ void LevelSimulation::advanceLasers()
             }
         }
 
-        if (laser.rotating) {
+        // Callback beams reuse the rotating family's state clock: their lifetime
+        // is the startup/grow/active/fade timer, not a playfield bounds test.
+        if (laser.rotating || laser.callbackBeam) {
             laser.angle = normalizeAngle(num::add(laser.angle,
                 num::mul(timeScale, laser.angularVelocity)));
             if (laser.followPhotoTarget) {
@@ -265,7 +304,7 @@ void LevelSimulation::advanceLasers()
                                num::mul(num::sin(laser.angle), halfLength));
         if (laser.tailOffset == 0.0f) laser.tail.update(timeScale);
         laser.tail.setOffset(num::add(320.0f, laser.x), num::add(16.0f, laser.y));
-        if (laser.rotating)
+        if (laser.rotating || laser.callbackBeam)
             laser.timer = num::add(laser.timer, timeScale > .99f ? 1.0f : timeScale);
         return false;
     };
@@ -274,6 +313,10 @@ void LevelSimulation::advanceLasers()
 
 bool LevelSimulation::laserHitsPlayer(const Laser &laser) const
 {
+    // Callback beams are photo scenery: retail's per-object player test against
+    // them only feeds the shutter's "player in frame" hint, so they never apply
+    // the laser damage path.
+    if (laser.callbackBeam) return false;
     if (laser.length <= 16.0f) return false;
     if (laser.rotating) {
         if (laser.state != Laser::Growing && laser.state != Laser::Active) return false;
@@ -309,8 +352,8 @@ int LevelSimulation::laserPhotoCount() const
     const float bottom = num::add(cameraY, num::mul(photoHeight, .5f));
     for (const auto &laser : m_lasers) {
         if (laser.erased) continue;
-        const float vx = num::narrow(std::cos(num::wide(laser.angle)) * 6.0L);
-        const float vy = num::narrow(std::sin(num::wide(laser.angle)) * 6.0L);
+        const float vx = num::narrow(num::cosExtended(num::wide(laser.angle)) * 6.0L);
+        const float vy = num::narrow(num::sinExtended(num::wide(laser.angle)) * 6.0L);
         float x = num::add(laser.x, vx), y = num::add(laser.y, vy);
         for (float distance = 6; num::wide(distance) + 6 < laser.length; distance += 12) {
             if (x >= left && x <= right && y >= top && y <= bottom) ++count;
@@ -336,8 +379,8 @@ void LevelSimulation::eraseLasers()
     std::vector<Laser> fragments;
     for (auto &laser : m_lasers) {
         if (laser.erased) continue;
-        const float vx = num::narrow(std::cos(num::wide(laser.angle)) * 6.0L);
-        const float vy = num::narrow(std::sin(num::wide(laser.angle)) * 6.0L);
+        const float vx = num::narrow(num::cosExtended(num::wide(laser.angle)) * 6.0L);
+        const float vy = num::narrow(num::sinExtended(num::wide(laser.angle)) * 6.0L);
         const float stepX = num::add(vx, vx), stepY = num::add(vy, vy);
         float x = num::add(laser.x, vx), y = num::add(laser.y, vy);
         std::vector<bool> captured;
@@ -382,8 +425,12 @@ void LevelSimulation::eraseLasers()
             int run = 0;
             while (index < samples && !captured[index]) { ++index; ++run; }
             if (index == samples) continue;
-            laser.maximumLength = num::narrow(num::wide(laser.maximumLength) -
-                (num::wide(laser.length) - run * 12.0L));
+            // A callback beam keeps its original maximum length: retail only
+            // shortens the visible part and lets the object grow it back at its
+            // own speed, so the maximum must survive the cut.
+            if (!laser.callbackBeam)
+                laser.maximumLength = num::narrow(num::wide(laser.maximumLength) -
+                    (num::wide(laser.length) - run * 12.0L));
             laser.length = float(run) * 12;
         }
         while (index < samples) {
@@ -405,8 +452,8 @@ void LevelSimulation::eraseLasers()
                 ? num::narrow(num::wide(laser.maximumLength) - start * 12.0L)
                 : laser.terminalDistance;
             fragment.tailOffset = .01f;
-            fragment.vx = num::narrow(std::cos(num::wide(fragment.angle)) * fragment.speed);
-            fragment.vy = num::narrow(std::sin(num::wide(fragment.angle)) * fragment.speed);
+            fragment.vx = num::narrow(num::cosExtended(num::wide(fragment.angle)) * fragment.speed);
+            fragment.vy = num::narrow(num::sinExtended(num::wide(fragment.angle)) * fragment.speed);
             initializeLaserAnimations(fragment, m_bulletAnimations, &m_seed, timeScale);
             fragments.push_back(std::move(fragment));
         }
@@ -424,8 +471,8 @@ void LevelSimulation::cancelLasers()
         0xff808000,0xff808000,0xff808000,0xff808080};
     for (auto &laser : m_lasers) {
         if (laser.erased) continue;
-        const float vx = num::narrow(std::cos(num::wide(laser.angle)) * 6.0L);
-        const float vy = num::narrow(std::sin(num::wide(laser.angle)) * 6.0L);
+        const float vx = num::narrow(num::cosExtended(num::wide(laser.angle)) * 6.0L);
+        const float vy = num::narrow(num::sinExtended(num::wide(laser.angle)) * 6.0L);
         float x = num::add(laser.x, vx), y = num::add(laser.y, vy);
         for (float distance = 6; num::wide(distance) + 6 < laser.length; distance += 12) {
             EffectEvent burst{294, x, y, 0, tints[std::clamp(laser.color, 0, 15)]};

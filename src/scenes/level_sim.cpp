@@ -117,6 +117,10 @@ void LevelSimulation::restart()
     m_cameraAge = 0;
     m_previousCameraAge = 0;
     m_shutterHold = 0;
+    m_taskFreeze = 0;
+    m_particleTrailTotal = 0;
+    m_particleTrailElapsed = 0;
+    m_playerLock = false;
     m_playerSpeedScale = 1;
     m_erasing = false;
     m_eraseTicks = 0;

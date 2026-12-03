@@ -3,8 +3,6 @@
 #include "../numeric/numeric.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 
 namespace th95::scene {
 namespace num = th95::numeric;
@@ -166,6 +164,8 @@ void LevelSimulation::photograph()
     groups = 0;
     for (int count : families) if (count >= 1) ++groups;
     if (groups >= 7) total += 2100;
+    diagnosticPhotoBase = int(total);
+    diagnosticCapturedEnemies = capturedEnemies;
     if (photoTargets > 0 && photoSelf) {
         total = int64_t(double(total) * photoDistanceMultiplier * 1.5 * 1.2f);
     } else if (photoTargets > 0) {
@@ -182,7 +182,11 @@ void LevelSimulation::photograph()
             : 1.5f;
         total = int64_t(double(total) * double(factor));
     }
-    total = int64_t(double(total) * double(scoreMultiplier));
+    // 0x433140 keeps the running score in a float32 register and only then
+    // truncates to an integer, so the last multiply has to round through
+    // float32: LV11-1's 28900 * 5.2 is 150279.99 in double but exactly
+    // 150280.0f, and the ten-point floor turns that one ULP into a difference.
+    total = int64_t(numeric::mul(float(total), scoreMultiplier));
     int64_t awarded64 = total - total % 10;
     if (awarded64 < INT32_MIN || awarded64 > INT32_MAX) awarded64 = 0;
     const int awarded = int(awarded64);
@@ -225,6 +229,9 @@ void LevelSimulation::photograph()
     // The retail player speed scale is zero for the shutter result sequence;
     // the player stays put until the photo event sequence reaches frame 35.
     m_shutterHold = 35;
+    // The level/enemy/bullet tasks stay skipped one frame longer than the
+    // player step hold (retail resumes them on the 37th frame after release).
+    m_taskFreeze = 36;
     cameraState = 2;
     // Retail resets the aiming timer, then the shutter frame advances it once.
     m_cameraClock = 1;
@@ -298,7 +305,10 @@ void LevelSimulation::spawnChargeItem(float x, float y, unsigned color)
 
 void LevelSimulation::advanceChargeItems()
 {
-    if (shutterFrozen() && m_cameraClock <= 2) return;
+    // The aiming clock is held at 1 for the whole shutter hold, so the old
+    // "clock <= 2" test would keep the item task paused for 36 frames instead
+    // of the two frames the release sequence actually covers.
+    if (shutterFrozen() && m_taskFreeze >= 35) return;
     for (auto &item : m_chargeItems) {
         if (!item.id) continue;
         const int age = int(item.age);

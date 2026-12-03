@@ -167,8 +167,11 @@ void LevelSimulation::emit(Enemy &enemy, Thread &thread, const format::EclComman
     const float speed = f(3);
     const float speed2 = f(4);
     BulletPattern pattern;
-    pattern.x = numeric::add(enemy.x, enemy.shotX);
-    pattern.y = numeric::add(enemy.y, enemy.shotY);
+    // 0x412670 uses the world position (+0x28F4/+0x28F8) plus the ECL shot
+    // offset. The world snapshot is refreshed before every instruction, so an
+    // op 63 clamp earlier in the tick is visible here.
+    pattern.x = numeric::add(enemy.worldX, enemy.shotX);
+    pattern.y = numeric::add(enemy.worldY, enemy.shotY);
     pattern.type = type; pattern.color = color;
     pattern.count = count; pattern.layers = layers; pattern.mode = mode;
     pattern.angle = angle; pattern.spread = spread;
@@ -239,6 +242,9 @@ void LevelSimulation::emitPattern(const BulletPattern &pattern)
             Bullet bullet;
             bullet.id = m_nextId++;
             bullet.slot = slot;
+            // +0x330 is left untouched by the spawn routine, so the slot's
+            // previous group survives until a 0x1000000 extension overwrites.
+            bullet.group = m_bulletSlotGroups[std::size_t(slot)];
             bullet.x = x;
             bullet.y = y;
             bullet.type = type;
@@ -264,6 +270,13 @@ void LevelSimulation::emitPattern(const BulletPattern &pattern)
             startBulletAnimation(bullet, interrupt);
             startBulletTransform(bullet);
             if (m_bulletAnimations) bullet.animation.update(timeScale);
+            // tickBullet writes the render position every frame, but it is
+            // skipped while the player is locked (spell declaration) and while
+            // the shutter freezes the scene. Bullets spawned during either
+            // pause must still appear frozen at their spawn point, so write the
+            // offset and rotation here as well.
+            bullet.animation.setOffset(320 + bullet.x, 16 + bullet.y);
+            bullet.animation.setRotation(bullet.angle + 1.5707963f);
             m_bullets.push_back(std::move(bullet));
             if (m_bullets.back().alive) m_bulletBySlot[slot] = &m_bullets.back();
             m_nextBulletSlot = (slot + 1) % kBulletSlots;
@@ -524,7 +537,19 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             enemy.lastDirection = -1;
             break;
         case 62: setEnemyScript(enemy, 0, enemy.directionScripts[5]); break;
-        case 63: enemy.x = f(0); enemy.y = f(1); enemy.vx = enemy.vy = 0; break;
+        case 63:
+            enemy.x = f(0);
+            enemy.y = f(1);
+            enemy.vx = enemy.vy = 0;
+            // 0x40A8AB writes the local position and immediately calls
+            // 0x416320, which clamps it to the op 75 bounds. Later threads in
+            // the same tick therefore see the clamped position (LV7-8 script 7
+            // moves the boss to minY and script 8 spawns from the clamped y).
+            if (enemy.boundsEnabled) {
+                enemy.x = numeric::clamp(enemy.x, enemy.minX, enemy.maxX);
+                enemy.y = numeric::clamp(enemy.y, enemy.minY, enemy.maxY);
+            }
+            break;
         case 64:
             enemy.startX = enemy.worldX;
             enemy.startY = enemy.worldY;
@@ -546,13 +571,23 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             break;
         case 66: {
             const float angle = f(2), speed = f(3);
+            // 0x411150: a non-positive count skips the interpolation and writes
+            // polar motion straight onto the actor (angle +10496, speed +10516,
+            // moveMode bit 0x400). No shipped script reaches this, but the
+            // branch exists in retail and must not silently diverge.
+            if (n(0) <= 0) {
+                enemy.angle = angle;
+                enemy.speed = speed;
+                enemy.moveMode = 1;
+                break;
+            }
             enemy.startX = enemy.worldX;
             enemy.startY = enemy.worldY;
             enemy.moveDuration = float(n(0));
             enemy.moveTime = enemy.moveDuration;
             enemy.ease = n(1);
-            enemy.deltaX = numeric::mul(numeric::mul(numeric::cos(angle), speed), enemy.moveDuration);
-            enemy.deltaY = numeric::mul(numeric::mul(numeric::sin(angle), speed), enemy.moveDuration);
+            enemy.deltaX = numeric::mul(numeric::narrow(numeric::cosExtended(numeric::wide(angle)) * speed), enemy.moveDuration);
+            enemy.deltaY = numeric::mul(numeric::narrow(numeric::sinExtended(numeric::wide(angle)) * speed), enemy.moveDuration);
             enemy.moveMode = 2;
             break;
         }
@@ -575,13 +610,21 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
             }
             if (numeric::add(enemy.minY, 48) > enemy.y && angle < 0) angle = numeric::neg(angle);
             if (numeric::sub(enemy.maxY, 48) < enemy.y && angle > 0) angle = numeric::neg(angle);
+            // 0x412490 mirrors op 66: a non-positive count writes the polar
+            // angle/speed instead of interpolating a straight segment.
+            if (n(0) <= 0) {
+                enemy.angle = angle;
+                enemy.speed = f(2);
+                enemy.moveMode = 1;
+                break;
+            }
             enemy.startX = enemy.worldX;
             enemy.startY = enemy.worldY;
             enemy.moveDuration = float(n(0));
             enemy.moveTime = enemy.moveDuration;
             enemy.ease = n(1);
-            enemy.deltaX = numeric::mul(numeric::mul(numeric::cos(angle), f(2)), enemy.moveDuration);
-            enemy.deltaY = numeric::mul(numeric::mul(numeric::sin(angle), f(2)), enemy.moveDuration);
+            enemy.deltaX = numeric::mul(numeric::narrow(numeric::cosExtended(numeric::wide(angle)) * f(2)), enemy.moveDuration);
+            enemy.deltaY = numeric::mul(numeric::narrow(numeric::sinExtended(numeric::wide(angle)) * f(2)), enemy.moveDuration);
             enemy.moveMode = 2;
             break;
         }
@@ -763,11 +806,16 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
                 for (const auto &[x,y] : positions) spawn(0, x, y);
                 break;
             }
-            case 2: case 3: case 4: case 5: case 6:
+            case 2: case 3: case 4: case 5: case 6: case 7:
+            // Every other service index resolves through the retail table
+            // 0x4A4270 and installs a per-frame handler; runCallback() holds
+            // those handlers (8/9 particle + effect, 10/14/17 beams, 12/13
+            // player object labels, 18/19 cutscene lock, 20 aim lock,
+            // 21 presentation). Indexes without an implementation stay inert,
+            // exactly like a table entry pointing at a bare `retn`.
+            case 8: case 9: case 10: case 11: case 12: case 13: case 14:
+            case 15: case 16: case 17: case 18: case 19: case 20: case 21:
                 runCallback(enemy, thread, command.integer(0));
-                break;
-            case 7:
-                runCallback(enemy, thread, 7);
                 break;
             default:
                 recordFault(vm::Fault::MissingService, command.opcode, command.offset, n(0));
@@ -803,10 +851,25 @@ void LevelSimulation::run(Enemy &enemy, Thread &thread)
         case 146: spawnStraightLaser(enemy, thread, command, true); break;
         case 147: spawnRotatingLaser(enemy, thread, command); break;
         case 149: scoreMultiplier = f(0); break;
-        case 150:
-            m_effects.push_back({n(0), numeric::add(enemy.x, enemy.shotX),
-                                 numeric::add(enemy.y, enemy.shotY), 0, 0, true});
+        case 150: {
+            // ECL 0x96 (0x40EDA0) opens the effect ANM inside the op: the
+            // object is created and started right here, so the animation's
+            // per-frame draws land before the rest of this tick's opcodes
+            // instead of at the end of the update. Two 0x96 per frame on LV7-8
+            // therefore consume 28 draws before the following op 27 reads its
+            // random operand.
+            EffectEvent event{n(0), numeric::add(enemy.x, enemy.shotX),
+                              numeric::add(enemy.y, enemy.shotY), 0, 0, true};
+            event.seed = seed();
+            m_effects.push_back(event);
+            if (m_enemyEffectAnimations) {
+                format::AnmAnimation animation;
+                if (animation.start(*m_enemyEffectAnimations, event.script, 0, 0,
+                                    event.seed, true, timeScale))
+                    m_seed = animation.randomState();
+            }
             break;
+        }
         case 151: {
             // 0x40E878: resolve script before slot, then start time zero now.
             const int script = n(1), slot = n(0);

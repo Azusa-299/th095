@@ -158,8 +158,8 @@ void LevelSimulation::runCallback(Enemy &enemy, Thread &thread, int callback)
                 : numeric::add(bullet.angle, thread.scratch[2]);
             const float speed = callback == 3 || (callback == 4 && thread.scratch[3] <= -999)
                 ? bullet.speed : thread.scratch[3];
-            bullet.vx = numeric::narrow(std::cos(numeric::wide(angle)) * speed);
-            bullet.vy = numeric::narrow(std::sin(numeric::wide(angle)) * speed);
+            bullet.vx = numeric::narrow(numeric::cosExtended(numeric::wide(angle)) * speed);
+            bullet.vy = numeric::narrow(numeric::sinExtended(numeric::wide(angle)) * speed);
             bullet.controlFlags = callback == 3 ? (bullet.controlFlags | 2) & ~0x10
                                                : (bullet.controlFlags & ~2) | 0x10;
             if (callback == 4) {
@@ -195,6 +195,141 @@ void LevelSimulation::runCallback(Enemy &enemy, Thread &thread, int callback)
         timeScale = thread.floats[7];
         return;
     }
+    if (callback == 10 || callback == 14 || callback == 17) {
+        // 0x413DF0 / 0x414090 / 0x414290. Each spawns one photo-capturable
+        // laser beam in the LaserInf manager. Only the sustain timer differs
+        // (40 / 300 / 120); the beam geometry comes from the enemy position and
+        // context floats 10079/10080, so a shutter scores ten points per
+        // 12-pixel sample inside the frame and the erase pass must consume the
+        // same particle draws.
+        spawnCallbackLaser(enemy, thread, callback == 10 ? 40 : callback == 14 ? 300 : 120);
+        return;
+    }
+    if (callback == 9) {
+        // 0x413DA0 passes the enemy's effect block (enemy+0x280C) to
+        // 0x436DD0 with kind 7, which registers the 0x4374B0 effect. The block
+        // words map to ECL variables 10000..10003 (block+0x18..0x24):
+        //   +0x18 magnitude, +0x1C grow, +0x20 hold, +0x24 fade.
+        // 0x4374B0 (0x41B8A0 advances its clock once per level tick) draws two
+        // values while the integer elapsed counter is below grow+hold+fade and
+        // retires afterwards. The creation tick already counts as elapsed 1, so
+        // the emitter produces grow+hold+fade-1 draws. LV6-5's script 3 sets
+        // 60/30/60, i.e. 149 draws, then stops consuming the global stream.
+        const int lifetime = thread.integers[1] + thread.integers[2] + thread.integers[3];
+        m_particleTrailTotal = lifetime > 0 ? lifetime : 0;
+        m_particleTrailElapsed = 0;
+        return;
+    }
+    if (callback == 18 || callback == 19) {
+        // 0x414430 / 0x4144E0. Both also interrupt the two declaration-backdrop
+        // ANM handles (2 for 18, 3 for 19) and re-enter their VM: label 2 is the
+        // dim attack state (alpha 32, colour 128/128/255, no spin) and label 3
+        // the bright entrance state (alpha 255, white, spinning). Callback 18
+        // additionally resets the global time scale (0x4BDED8) to 1.0f
+        // (0x4144C3) and sets level+252 bit 0x400 (0x4144E0 clears it at
+        // 0x4144D8): the player task returns before movement, camera or charge.
+        if (callback == 18) {
+            m_playerLock = true;
+            timeScale = 1.0f;
+        } else {
+            m_playerLock = false;
+        }
+        // Scripts 1003/1004 are presentation signals consumed by the level
+        // update, which applies the interrupt to the matching backdrop rows.
+        m_effects.push_back({callback == 18 ? 1003 : 1004, enemy.x, enemy.y, enemy.id});
+        return;
+    }
+    if (callback == 20) {
+        // 0x414580, installed by ECL 0x77 (op 119) on the boss's declaration
+        // block and called once per enemy tick by 0x40F375.
+        //   block+0x60 != 0 -> decrement; the step that lands exactly on 60
+        //   releases the player (level+0xFC bit 0x400 cleared) and plays 15.
+        //   Then, while the player is free, the timer is zero, the player is
+        //   aiming (camera state 1) and 0x4339F0 finds a boss overlapping the
+        //   aim box, lock the player, play 38, force the time scale to 1.0 and
+        //   arm 120 frames. LV7-7 locks on tick 484 and releases on 545, which
+        //   is exactly where retail fires its automatic shutter.
+        int &timer = thread.counters[2];
+        if (timer > 0) {
+            --timer;
+            if (timer == 60) {
+                m_playerLock = false;
+                sound(15, 0, true);
+            }
+        }
+        if (!m_playerLock && timer == 0 && cameraState == 1 && aimBoxHasBoss()) {
+            m_playerLock = true;
+            sound(38, 0, true);
+            timeScale = 1.0f;
+            timer = 120;
+            // 0x414580 also lunges the boss onto one edge of the current aim
+            // box. The target x is the camera centre shifted by 0.6 of the
+            // live photo width (side chosen by the camera's sign); the target y
+            // is 64 units above or below the boss, whichever side faces away
+            // from the player, with one global draw picking the magnitude.
+            const float random = unit();
+            const float offset = numeric::mul(photoWidth, .6f);
+            const float targetX = cameraX >= 0 ? numeric::sub(cameraX, offset)
+                                               : numeric::add(offset, cameraX);
+            const float targetY = playerY >= enemy.y
+                                      ? numeric::sub(enemy.y, numeric::mul(random, 64.0f))
+                                      : numeric::add(numeric::mul(random, 64.0f), enemy.y);
+            enemy.startX = enemy.worldX;
+            enemy.startY = enemy.worldY;
+            enemy.deltaX = numeric::sub(targetX, enemy.worldX);
+            enemy.deltaY = numeric::sub(targetY, enemy.worldY);
+            enemy.moveDuration = 60.0f;
+            enemy.moveTime = enemy.moveDuration;
+            enemy.ease = 4;
+            enemy.moveMode = 2;
+            enemy.vx = enemy.vy = 0;
+            enemy.angularVelocity = 0;
+            enemy.acceleration = 0;
+        }
+        return;
+    }
+    if (callback == 21) {
+        // 0x414930 sweeps the whole bullet pool and rewrites every live bullet
+        // whose group (+0x330) matches the ECL counter 10022 of the running
+        // context: extension mask and active services are dropped and the
+        // speed is forced to 4.5 before the velocity is rebuilt from the
+        // existing polar angle. LV8-8 script 6 uses it as a one-shot phase
+        // change (op 118 21 after op 6 10022, 1).
+        for (auto &bullet : m_bullets) {
+            if (!bullet.alive || bullet.group != thread.counters[2]) continue;
+            bullet.flags = 0;
+            bullet.active.clear();
+            bullet.speed = 4.5f;
+            bullet.vx = numeric::narrow(numeric::cosExtended(numeric::wide(bullet.angle)) * 4.5f);
+            bullet.vy = numeric::narrow(numeric::sinExtended(numeric::wide(bullet.angle)) * 4.5f);
+        }
+        return;
+    }
+    if (callback == 8) {
+        // 0x413CF0. Spawns one short-lived independent ANM object at the
+        // enemy's world position using the script id in enemy+0x23C. It is a
+        // per-frame callback (op 119 index 8) on LV6 bosses. The retail
+        // routine only copies fields and calls the ANM start helper with a
+        // fixed script index; the trace corpus shows no global RNG draw
+        // attributable to it (LV6-1's seed stream matches retail tick-for-
+        // tick even though the port had no implementation). Presentation
+        // object creation is intentionally omitted.
+        return;
+    }
+    if (callback == 12 || callback == 13) {
+        // 0x413FC0 / 0x414020. Both look up the two player-owned object ids
+        // stored at global+0x1FE4/+0x1FE8 and write a label to each object's
+        // +0x22E (2 for callback 12, 3 for callback 13). The only gameplay-
+        // relevant side effect is in callback 13: it resets the global time
+        // scale (0x4BDED8) to 1.0f at 0x414078. The label writes drive ANM
+        // presentation and consume no RNG.
+        if (callback == 13) timeScale = 1.0f;
+        return;
+    }
+    if (callback == 15 || callback == 16) {
+        // 0x414230 / 0x414260: player object flag |= 0x200 (presentation).
+        return;
+    }
     if (callback != 6) {
         recordFault(vm::Fault::MissingService, 119, 0, callback);
         return;
@@ -223,8 +358,8 @@ void LevelSimulation::prepareEnemyMovement(Enemy &enemy)
 {
     if (enemy.moveMode == 1) {
         advanceEnemyPolarVelocity(enemy);
-        enemy.vx = numeric::narrow(std::cos(numeric::wide(enemy.angle)) * enemy.speed);
-        enemy.vy = numeric::narrow(std::sin(numeric::wide(enemy.angle)) * enemy.speed);
+        enemy.vx = numeric::narrow(numeric::cosExtended(numeric::wide(enemy.angle)) * enemy.speed);
+        enemy.vy = numeric::narrow(numeric::sinExtended(numeric::wide(enemy.angle)) * enemy.speed);
     }
     if (enemy.moveMode == 2) {
         enemy.moveTime = numeric::sub(enemy.moveTime, timeScale);
@@ -354,6 +489,7 @@ void LevelSimulation::startBulletTransform(Bullet &bullet)
             }
             if (extension.flags == 0x1000000) {
                 bullet.group = extension.a;
+                m_bulletSlotGroups[std::size_t(bullet.slot)] = extension.a;
                 continue;
             }
             if (extension.flags == 0x10000) {
@@ -427,7 +563,11 @@ void LevelSimulation::tickBullet(Bullet &bullet)
             const auto &effect = active.effect;
             if (effect.flags == 1) active.finished = int(active.time) > 16;
             else if (effect.flags == 32768) active.finished = int(float(effect.a) - active.time) <= 0;
-            else if (effect.flags != 64 && effect.flags != 1024 && effect.flags != 2048)
+            // 0x40/0x80/0x100 restart their clock at the reset step instead of
+            // expiring once the duration elapses, so they never finish on the
+            // generic rule (0x407050/0x4072E0/0x4071A0).
+            else if (effect.flags != 64 && effect.flags != 128 && effect.flags != 256 &&
+                     effect.flags != 1024 && effect.flags != 2048)
                 active.finished = uint32_t(int(active.time)) >= uint32_t(effect.a);
             if (active.finished) continue;
             if (effect.flags == 1) {
@@ -445,8 +585,8 @@ void LevelSimulation::tickBullet(Bullet &bullet)
                         bullet.angle = normalizeAngle(numeric::narrow(-numeric::wide(bullet.angle) - 3.14159274f));
                     if (bullet.y < 0 || (bullet.y >= 448 && effect.flags == 1024))
                         bullet.angle = numeric::neg(bullet.angle);
-                    bullet.vx = numeric::narrow(std::cos(numeric::wide(bullet.angle)) * active.speed);
-                    bullet.vy = numeric::narrow(std::sin(numeric::wide(bullet.angle)) * active.speed);
+                    bullet.vx = numeric::narrow(numeric::cosExtended(numeric::wide(bullet.angle)) * active.speed);
+                    bullet.vy = numeric::narrow(numeric::sinExtended(numeric::wide(bullet.angle)) * active.speed);
                     if (++active.repeats >= effect.a) active.finished = true;
                 }
             } else if (effect.flags == 0x100000 || effect.flags == 0x200000) {
@@ -485,6 +625,53 @@ void LevelSimulation::tickBullet(Bullet &bullet)
                     bullet.speed = active.speed;
                     speed = bullet.speed;
                     active.time = 0;
+                }
+                bullet.vx = numeric::mul(numeric::cos(bullet.angle), speed);
+                bullet.vy = numeric::mul(numeric::sin(bullet.angle), speed);
+            } else if (effect.flags == 128) {
+                // 0x4072E0, the only difference to 0x407050 (flag 0x40) being
+                // the reset angle: instead of turning by a fixed delta the
+                // bullet is aimed at the player through 0x4303E0 and then
+                // rotated by the stored delta. Retail runs this for every
+                // bullet whose ECL flags carry 0x80 (op 101 registers the
+                // record with flag 128), so a missing branch leaves the whole
+                // volley flying straight.
+                float speed = bullet.speed;
+                if (uint32_t(int(active.time)) < uint32_t(effect.a))
+                    speed = numeric::narrow(numeric::wide(bullet.speed) -
+                        numeric::wide(active.time) * bullet.speed / effect.a);
+                else {
+                    sound(bullet.sound);
+                    ++active.repeats;
+                    const float dx = numeric::sub(playerX, bullet.x);
+                    const float dy = numeric::sub(playerY, bullet.y);
+                    // 0x4303E0 returns atan2(player-bullet) and falls back to
+                    // pi/2 when the two positions coincide.
+                    const float aim = (dx == 0 && dy == 0)
+                        ? 1.5707964f : numeric::atan2(dy, dx);
+                    bullet.angle = normalizeAngle(numeric::add(aim, effect.x));
+                    bullet.speed = active.speed;
+                    speed = bullet.speed;
+                    active.time = 0;
+                    if (active.repeats >= effect.b) active.finished = true;
+                }
+                bullet.vx = numeric::mul(numeric::cos(bullet.angle), speed);
+                bullet.vy = numeric::mul(numeric::sin(bullet.angle), speed);
+            } else if (effect.flags == 256) {
+                // 0x4071A0: same decelerate/reset clock as 0x40, but the reset
+                // step sets the angle outright (record[0]) instead of adding it.
+                float speed = bullet.speed;
+                if (uint32_t(int(active.time)) < uint32_t(effect.a))
+                    speed = numeric::narrow(numeric::wide(bullet.speed) -
+                        numeric::wide(active.time) * bullet.speed / effect.a);
+                else {
+                    sound(bullet.sound);
+                    ++active.repeats;
+                    bullet.angle = effect.x;
+                    bullet.speed = active.speed;
+                    speed = bullet.speed;
+                    active.time = 0;
+                    if (active.repeats >= effect.b) active.finished = true;
                 }
                 bullet.vx = numeric::mul(numeric::cos(bullet.angle), speed);
                 bullet.vy = numeric::mul(numeric::sin(bullet.angle), speed);

@@ -63,11 +63,20 @@ public:
         float minX=-192,minY=0,maxX=192,maxY=448,shotX=0,shotY=0;
         float hitWidth=24,hitHeight=24;int moveMode=0,ease=0,animation=2,lastDirection=-1;
         int photoCount=0,shotSound=7,transformSound=24;
+        // 0x414580's lock timer is context +0x60, i.e. the ECL variable 10022
+        // (thread.counters[2]). ECL 0x77 (op 119) installs that handler on the
+        // declaration block and 0x40F375 calls it once per enemy tick, so the
+        // 120-frame countdown is visible to scripts through 10022.
         int renderGroup=0;
         // Retail words enemy+10330 (ECL 112) and enemy+566 (ECL 124). Both are
         // read by later engine paths that LV2 does not exercise, so they are
         // stored as-is until those consumers are ported.
-        int word10330=0,word566=0;
+        // +10330 is the capture script id read by 0x4168D0 as a *signed short*.
+        // A negative value makes the capture set flag bits 8..9 (the 1 -> 2
+        // countdown 0x415970 frees two tasks later) instead of redirecting the
+        // ECL context, so the default must not be 0: only the fifteen scripts
+        // that carry ECL op 0x70 opt in.
+        int word10330=-1,word566=0;
         // Retail gates the ECL 0x53/0x54 spawn family on enemy+10584 > 0; the
         // constructor leaves it positive and no shipped script lowers it.
         int spawnGate=1;
@@ -100,6 +109,9 @@ public:
         int slot=0;
         bool alive=true;float x=0,y=0,angle=0,speed=0,radius=4,age=0,vx=0,vy=0;
         int type=0,color=0,flags=0,extension=0;float extensionTime=0;
+        // +0x330 starts at zero; only an active 0x1000000 extension descriptor
+        // writes it (retail 0x406C01). Bullets whose emit mask omits that
+        // service keep group 0.
         int group=0,controlFlags=2;
         bool cancelling=false;
         int sound=24;
@@ -121,6 +133,11 @@ public:
         State state=Active;
         int type=0,color=0;
         bool rotating=false,followPhotoTarget=false,erased=false;
+        // ECL 0x76 services 10/14/17 spawn a callback beam: a stationary,
+        // photo-capturable column that runs the same startup/grow/active/fade
+        // clock as the rotating family, keeps its maximum length when the
+        // shutter cuts it (so it re-extends), and never damages the player.
+        bool callbackBeam=false;
         format::AnmAnimation body,tail;
     };
     bool load(const std::vector<uint8_t>& ecl,const std::vector<uint8_t>& sht,int mission);
@@ -153,10 +170,12 @@ public:
     int frames=0,playerAnimation=0,playerAimSprite=24,cameraState=0,photos=0,attempts=0,requiredPhotos=0;
     int score=0,highScore=0,lastPhotoScore=0;
     int calculatedPhotoScore=0;
+    int diagnosticPhotoBase=0,diagnosticCapturedEnemies=0;
     int photoTargets=0,photoBullets=0,photoResultTicks=0;
     bool photoSuccess=false,photoSelf=false;
     float photoDistanceMultiplier=1.2f;
     bool targetInFrame() const;
+    bool aimBoxHasBoss() const;
     // photoTargets[slot] resolved to the live enemy registered there by ECL
     // 0x6D. Retail's trace field and variables 10082/10083 both read slot 0.
     const Enemy* photoTarget(int slot) const;
@@ -165,6 +184,9 @@ public:
         return m_flashTicks>0?192u-(kShutterFlashDuration-m_flashTicks)*192u/kShutterFlashDuration:0u;
     }
     bool cleared=false,dead=false,paused=false;
+    // level+0xFC bit 0x400 also makes the background task skip its world update
+    // (the caller of 0x402680 tests it), so the 3D ANMs freeze with the player.
+    bool playerLocked() const {return m_playerLock;}
     // Fatal only: a script or table the scene cannot run without is missing.
     // Unsupported opcodes and variables are recorded in diagnostics() and the
     // frame keeps advancing, matching the retail VM's record-and-continue.
@@ -199,7 +221,13 @@ public:
     bool spellActive=false;
     float failureAge=0,successAge=-34;
     bool outcomeReady()const{return dead?failureAge>=30:m_successResultReady;}
-    bool shutterFrozen() const{return (cameraState==2||cameraState==4)&&m_cameraClock<=36;}
+    // The shutter result freezes the level/enemy/bullet tasks and every ANM for
+    // 35 frames. In state 2 the aiming clock is held at 1 for exactly that
+    // window (retail player+0x29C4 stays 1 while the result page animates), so
+    // the hold counter is the freeze source; state 4 keeps the clock test.
+    bool shutterFrozen() const{
+        if(cameraState==2)return m_taskFreeze>0;
+        return cameraState==4&&m_cameraClock<=36;}
     // color is the retail ARGB tint (bullet.anm object +544); zero keeps the
     // animation's own colours. Photographed enemies spawn five coloured copies
     // of script 288, one per palette entry.
@@ -269,6 +297,7 @@ private:
     void spawnRotatingLaser(Enemy&,Thread&,const format::EclCommand&);
     void spawnMovingLaser(Enemy&,Thread&,const format::EclCommand&);
     void spawnAdvancedLaser(Enemy&,Thread&,const format::EclCommand&,int);
+    void spawnCallbackLaser(Enemy&,Thread&,int sustain);
     void advanceLasers();
     int laserPhotoCount() const;
     void eraseLasers();
@@ -302,6 +331,10 @@ private:
     // newly occupied later slots, rather than insertion order.
     std::deque<Bullet> m_bullets;
     std::array<Bullet*,kBulletSlots> m_bulletBySlot{};
+    // Retail never clears the pool's +0x330 when a slot is reused; a bullet
+    // that does not carry the 0x1000000 extension inherits the previous
+    // occupant's group. Keep it per physical slot instead of per bullet.
+    std::array<int,kBulletSlots> m_bulletSlotGroups{};
     std::vector<Laser> m_lasers;
     std::deque<IndependentAnimation> m_independentAnimations;
     std::array<ChargeItem,150> m_chargeItems{};
@@ -329,7 +362,18 @@ private:
     // Retail zeroes the player speed scale for the shutter result sequence
     // (0x42F190 multiplies by player+10776; the memory trace shows the player
     // pinned from the shutter until the frame-35 leaf event).
-    int m_shutterHold=0;
+    int m_shutterHold=0,m_taskFreeze=0;
+    // ECL 0x76 service 9 (0x413DA0) creates effect type 0x4374B0 "particle 29".
+    // 0x4374B0 advances a clock through 0x41B8A0 (float accumulator + timeScale,
+    // int elapsed) and spawns one particle while int(elapsed) is below
+    // grow+hold+fade, drawing two global values per particle. The clock and the
+    // lifetime are owned by the effect manager, not by the spawning enemy, so
+    // they live on the level. Freezing (level+0xFC bits) pauses both.
+    int m_particleTrailTotal=0;
+    float m_particleTrailElapsed=0;
+    // level+252 bit 0x400: the ECL 0x77 service 18/19 pair disables the whole
+    // player task (movement, camera, charge clock) for a scripted cutscene.
+    bool m_playerLock=false;
     float m_playerSpeedScale=1;
     float m_fast=5,m_slow=2.3f,m_fastDiagonal=2.8284271f,m_slowDiagonal=1.4142135f;
     float m_hit=1,m_graze=1.4f,m_itemReach=12;
