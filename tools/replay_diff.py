@@ -24,7 +24,7 @@ def read_retail(path):
         if not line.startswith("TICK "):
             continue
         field = line.split()
-        ticks[int(field[1])] = {
+        row = {
             "seed": int(field[2]),
             "px": float(field[4]),
             "py": float(field[5]),
@@ -32,11 +32,29 @@ def read_retail(path):
             "cy": float(field[7]),
             "charge": float(field[8]),
             "state": int(field[9]),
-            # The optional 14th column is the retail seed struct's rotation
-            # counter (0x4BE20C); the sample script in
-            # docs/lv4-replay-observation.md appends it.
-            "draws": int(field[13]) if len(field) > 13 else None,
         }
+        # Columns from index 13 on are either the bare rotation counter
+        # (old docs/lv4 script) or `key=value` fields appended by the newer
+        # retail_replay_trace.py template. Accept both; never treat a
+        # `name=value` token as an integer draw count.
+        draws = None
+        for token in field[13:]:
+            if "=" in token:
+                key, value = token.split("=", 1)
+                if key == "draws":
+                    draws = int(value)
+                elif key == "bossX":
+                    row["bossX"] = float(value)
+                elif key == "bossY":
+                    row["bossY"] = float(value)
+                elif key == "remaining":
+                    row["remaining"] = float(value)
+                elif key == "timeScale":
+                    row["timeScale"] = float(value)
+            elif token.lstrip("-").isdigit():
+                draws = int(token)
+        row["draws"] = draws
+        ticks[int(field[1])] = row
     return ticks
 
 

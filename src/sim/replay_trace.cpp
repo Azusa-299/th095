@@ -133,6 +133,16 @@ void writeTick(std::ostream &out, std::size_t index, const format::ReplayTick &i
                 out << '[' << entry.id << ',' << entry.animation.scriptId() << ','
                     << entry.animation.scriptTime() << ',' << entry.animation.burst().active << ']';
             }
+            out << "],\"laserState\":[";
+            first = true;
+            for (const auto &laser : simulation.lasers()) {
+                if (!first) out << ',';
+                first = false;
+                out << '[' << laser.id << ',' << laser.x << ',' << laser.y << ',' << laser.angle
+                    << ',' << laser.length << ',' << laser.maximumLength << ',' << laser.width
+                    << ',' << laser.type << ',' << laser.color << ',' << int(laser.state)
+                    << ',' << laser.rotating << ',' << laser.erased << ']';
+            }
             out << ']';
         }
     }
@@ -152,7 +162,8 @@ void writeTick(std::ostream &out, std::size_t index, const format::ReplayTick &i
         position(out, simulation.photoWidth, simulation.photoHeight);
         out << ",\"distanceMultiplier\":";
         number(out, simulation.photoDistanceMultiplier);
-        out << '}';
+        out << ",\"base\":" << simulation.diagnosticPhotoBase
+            << ",\"captured\":" << simulation.diagnosticCapturedEnemies << '}';
     }
     if (collision) {
         const auto &source = simulation.collisionSource();
@@ -212,15 +223,19 @@ int traceReplay(const std::filesystem::path &archivePath,
     bool stalled = false;
     for (std::size_t index = 0; index < replay.tickCount() && out; ++index) {
         const auto input = replay.tickAt(index);
-        const unsigned previousShutter = simulation.shutterEvent;
         const unsigned previousCollision = simulation.collisionEvent;
+        const int previousAttempts = simulation.attempts;
         const auto result = level.update({});
         if (level.replayTicksConsumed() != index + 1) {
             stop = "input_not_consumed";
             stalled = true;
             break;
         }
-        writeTick(out, index, *input, level, previousShutter != simulation.shutterEvent,
+        // Retail's SHUTTER trace breakpoint only fires inside the real capture
+        // routine; the automatic slot-10 discard opens the result page but is
+        // not a photograph. attempts advances exactly once per real capture, so
+        // use it as the marker instead of the visual shutterEvent counter.
+        writeTick(out, index, *input, level, previousAttempts != simulation.attempts,
                   previousCollision != simulation.collisionEvent, includeItems);
         if (simulation.fault) {
             stop = "simulation_fault";
