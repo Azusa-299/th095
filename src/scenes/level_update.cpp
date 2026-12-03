@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <set>
@@ -338,7 +339,7 @@ LevelScene::Result LevelScene::stepGameplay(const platform::InputState &input)
         if(m_audio)m_audio->playEffect(m_sim.photoSuccess?33:37,m_captureX-320);
         m_shotNotice.start(m_photo,m_sim.photoSuccess?33:34,320+m_sim.playerX,16+m_sim.playerY);
     }
-    if(releasedShutter||!m_sim.shutterFrozen())m_world.update(backgroundScale);
+    if(!m_sim.playerLocked()&&(releasedShutter||!m_sim.shutterFrozen()))m_world.update(backgroundScale);
     syncVisuals(releasedShutter||!m_sim.shutterFrozen()?backgroundScale:0.0f);
     if(m_sim.outcomeReady()&&!m_menuOpen)openOutcome(m_sim.cleared&&!m_sim.dead);
     return m_result;
@@ -499,6 +500,18 @@ void LevelScene::syncVisuals(float independentScale){
     std::set<unsigned> newEntryRows;
     for(const auto&e:m_sim.effects()){
         if(e.script>=1000){
+            if(e.script==1003||e.script==1004){
+                // ECL 118 arg 18/19 (0x414430/0x4144E0) interrupts both backdrop
+                // rows: label 2 dims them (enm14 group2: alpha 32, colour
+                // 128/128/255) when the spell attack starts, label 3 restores
+                // the bright entrance. Without this the rows stay parked on the
+                // first op63 at alpha 255, which is the over-bright backdrop.
+                const int label=e.script==1003?2:3;
+                for(auto&v:m_entryEffects)if(v.follow==e.follow){
+                    v.rows[0].interrupt(label);v.rows[1].interrupt(label);
+                }
+                continue;
+            }
             if(e.script==1002){
                 // ECL 0x69: retail routine retires the text, retail routine the enm
                 // rows and retail routine frees the declaration streak instance.
