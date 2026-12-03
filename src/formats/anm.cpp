@@ -457,7 +457,14 @@ void AnmAnimation::update(float speed)
         case 63:m_stopped=true;break;
         case 64:break;
         case 65:m_anchorX=i.integer(0)&3;m_anchorY=(i.integer(0)>>16)&3;break;
-        case 66:m_additive=i.integer(0)==1;break;
+        case 66:{
+            // 0x43AFFC stores (arg & 3) in the flags' blend field. Retail
+            // 0x43EA20 maps 0 to DESTBLEND INVSRCALPHA, 1 and 2 to ONE
+            // (additive) and 3 to the inherited state.
+            const int blend=i.integer(0)&3;
+            m_additive=(blend==1||blend==2);
+            break;
+        }
         case 67: {
             m_flags=(m_flags&~0x03C00000u)|((uint32_t(i.integer(0))&0xFu)<<22);
             // 0x43C228: after storing the 4-bit render mode, mode 0xA allocates
@@ -527,6 +534,13 @@ void AnmAnimation::drawLegacyRaster(IDirect3DDevice9 *device) const
         (mode<=3?RasterAlignment::Legacy:RasterAlignment::Default);
     drawInternal(device,0x80808080,false,alignment);
 }
+void AnmAnimation::drawLegacyRaster(IDirect3DDevice9 *device,DWORD modulation) const
+{
+    const unsigned mode=(m_flags>>22)&0xFu;
+    const auto alignment=mode==0?RasterAlignment::RoundedEdges:
+        (mode<=3?RasterAlignment::Legacy:RasterAlignment::Default);
+    drawInternal(device,modulation,false,alignment);
+}
 void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool opaqueTexture,RasterAlignment alignment,
                                 const AnmViewport &viewport) const
 {
@@ -583,8 +597,10 @@ void AnmAnimation::drawInternal(IDirect3DDevice9 *device,DWORD modulation,bool o
             const float a=m_rotation+6.28318530718f*float(k)/float(segments);
             const float c=std::cos(a),sn=std::sin(a);
             const float vv=float(vSpan)*float(k)/float(segments)+m_scrollV;
-            strip[std::size_t(k)*2]={x+c*inner,y+sn*inner,u0,vv};
-            strip[std::size_t(k)*2+1]={x+c*outer,y+sn*outer,u1,vv};
+            // Retail 0x43A600 pairs the outer radius with the sprite's left
+            // edge and the inner radius with its right edge.
+            strip[std::size_t(k)*2]={x+c*outer,y+sn*outer,u0,vv};
+            strip[std::size_t(k)*2+1]={x+c*inner,y+sn*inner,u1,vv};
         }
         platform::drawTriangleStrip(device,m_file->pageTexture(s->page),strip.data(),int(strip.size()),tint,m_additive);
         return;

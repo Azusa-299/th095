@@ -73,7 +73,7 @@ public:
     bool fromGameTextRows(IDirect3DDevice9 *device,const std::vector<std::string> &lines,
                           COLORREF color,unsigned codePage,int textHeight,int rowStep,
                           int textureHeight,int fontHeight,int alignWidth=0,
-                          bool underline=false);
+                          bool underline=false,bool center=false);
 
     // Uploads a tightly packed A8R8G8B8 buffer (w * h * 4 bytes).
     bool fromPixels(IDirect3DDevice9 *device, const void *pixels, int width, int height);

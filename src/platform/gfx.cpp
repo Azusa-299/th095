@@ -276,7 +276,7 @@ bool Texture::fromGameTextRows(IDirect3DDevice9 *device,
                                const std::vector<std::string> &lines,COLORREF color,
                                unsigned codePage,int textHeight,int rowStep,
                                int textureHeight,int fontHeight,int alignWidth,
-                               bool underline)
+                               bool underline,bool center)
 {
     if(!device||textHeight<1||textHeight>22||rowStep<textHeight||textureHeight<rowStep||fontHeight<1)return false;
     // retail routine / retail routine / retail routine: A4R4G4B4 GDI bitmap, inverted alpha,
@@ -345,7 +345,9 @@ bool Texture::fromGameTextRows(IDirect3DDevice9 *device,
         SIZE extent{};
         if(count)GetTextExtentPoint32W(dc,wide.data(),count,&extent);
         if(alignWidth>0&&count){
-            textX=std::max(0,alignWidth*2-int(extent.cx));
+            // retail DrawTextCentered centres the 2x DIB inside the sprite width.
+            textX=center?std::max(0,(alignWidth*2-int(extent.cx))/2)
+                        :std::max(0,alignWidth*2-int(extent.cx));
         }
         SetTextColor(dc,RGB(0,0,0));TextOutW(dc,textX+3,3,wide.data(),count);
         SetTextColor(dc,color);TextOutW(dc,textX,0,wide.data(),count);GdiFlush();

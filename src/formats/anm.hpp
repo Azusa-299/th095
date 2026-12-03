@@ -108,6 +108,9 @@ public:
     void drawOpaque(IDirect3DDevice9 *device, DWORD modulation = 0x80808080) const;
     void drawPixelAligned(IDirect3DDevice9 *device) const;
     void drawLegacyRaster(IDirect3DDevice9 *device) const;
+    // Same legacy raster path with an extra modulation, used for the stage
+    // background/declaration backdrops that the aim dimming also darkens.
+    void drawLegacyRaster(IDirect3DDevice9 *device, DWORD modulation) const;
     // ANM 0x43/67 with its 4-bit mode field set to 0xA makes the retail VM
     // allocate a 31-particle ring (0x441710) on the animation object. Building
     // it consumes 65 signed-unit draws from the shared stream (two life speeds,
@@ -134,6 +137,9 @@ public:
     float z() const { return m_z; }
     bool visible() const { return m_alive && m_visible && m_enabled; }
     unsigned renderMode() const { return (m_flags >> 22) & 0xF; }
+    int anchorX() const { return m_anchorX; }
+    int anchorY() const { return m_anchorY; }
+    bool additive() const { return m_additive; }
     DWORD color() const {
         return (DWORD(std::clamp(m_alpha,0.0f,255.0f))<<24)
              | (DWORD(std::clamp(m_rgb[0],0.0f,255.0f))<<16)
