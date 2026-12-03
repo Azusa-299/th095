@@ -29,7 +29,7 @@ bool LevelWorld::load(Archive&a,IDirect3DDevice9*d,const char*stdName){
     if(dot!=std::string::npos)anmFile.replace(dot,std::string::npos,".anm");
     const auto*entry=a.find(stdFile.c_str());if(!entry)return false;const auto data=a.extract(*entry);
     if(!m_model.parse(data)||!m_texture.load(a,anmFile.c_str(),d))return false;
-    m_instances.clear();m_script.clear();m_animations.clear();
+    m_instances.clear();m_script.clear();m_vms.clear();m_screenVms.clear();m_recordSlot.clear();
     for(std::size_t p=u32(data,4);p+16<=data.size();p+=16){const auto object=u16(data,p);if(object==65535)break;if(object>=m_model.segments.size())return false;m_instances.push_back({object,{{f32(data,p+4),f32(data,p+8),f32(data,p+12)}}});}
     for(std::size_t p=u32(data,8);p+8<=data.size();){
         if(u32(data,p)==UINT32_MAX)break;
@@ -41,20 +41,26 @@ bool LevelWorld::load(Archive&a,IDirect3DDevice9*d,const char*stdName){
 void LevelWorld::restart(){
     m_pc=0;m_clock=0;m_eye={{0,0,-100}};m_facing={{0,270,600}};m_up={{0,1,0}};m_fov=.5235988f;m_fogStart=240;m_fogEnd=800;m_fogColor=0xFF000000;m_eyeTween={};m_facingTween={};m_fogTween={};m_fogColorTween={};
     m_cameraEffect=0;m_effectClock=0;m_cameraOffset={};
-    // 0x402C80 creates a VM for every STD record, not one VM per sprite.
-    m_animations.clear();m_animations.resize(m_model.segments.size());
+    // 0x402C80 creates a world VM per STD record. The first eight screen slots
+    // start from those scripts but STD opcode 14 can restart them independently.
+    m_vms.clear();m_recordSlot.assign(m_model.segments.size(),{});
     for(std::size_t i=0;i<m_model.segments.size();++i){
-        for(const auto &record:m_model.segments[i].records){
-            format::AnmAnimation animation;
-            const auto script=m_texture.scriptIdAt(record.type&0xFFFFu);
-            if(script)animation.start(m_texture,*script);
-            m_animations[i].push_back(std::move(animation));
+        m_recordSlot[i].resize(m_model.segments[i].records.size());
+        for(std::size_t r=0;r<m_model.segments[i].records.size();++r){
+            m_recordSlot[i][r]=int(m_vms.size());
+            m_vms.emplace_back();
+            const auto script=m_texture.scriptIdAt(m_model.segments[i].records[r].type&0xFFFFu);
+            if(script)m_vms.back().start(m_texture,*script);
         }
     }
+    m_screenVms.assign(8,{});
+    for(std::size_t slot=0;slot<std::min<std::size_t>(8,m_vms.size());++slot)
+        m_screenVms[slot]=m_vms[slot];
 }
 void LevelWorld::update(float scale){
     // 0x402680 advances record VMs before the STD camera timeline.
-    for(auto &segment:m_animations)for(auto &animation:segment)animation.update(scale);
+    for(auto &vm:m_vms)vm.update(scale);
+    for(auto &vm:m_screenVms)vm.update(scale);
     const auto vec=[](const auto&c,int n){return Vec{{c.number(n),c.number(n+1),c.number(n+2)}};};
     for(int budget=0;budget<128&&m_pc<m_script.size();++budget){
         const auto&c=m_script[m_pc];if(c.time>std::floor(m_clock))break;++m_pc;
@@ -68,6 +74,18 @@ void LevelWorld::update(float scale){
         case 9:m_fogTween={{{m_fogStart,m_fogEnd,0}},{{c.number(3),c.number(4),0}},0,float(c.integer(0)),c.integer(1)};
                m_fogColorTween={m_fogColor,DWORD(c.integer(2)),0,float(c.integer(0)),c.integer(1)};break;
         case 12:m_cameraEffect=c.integer(0);break;
+        // 0x403440 opcode 14: (VM slot, script). A negative script clears the
+        // slot's visible bit; otherwise the slot is reset and restarted. Much
+        // of the stage backdrop is only wired up here (world07 starts three
+        // slots this way even though its STD declares a single record).
+        case 14:{
+            const int slot=c.integer(0),script=c.integer(1);
+            if(slot<0)break;
+            if(std::size_t(slot)>=m_screenVms.size())m_screenVms.resize(std::size_t(slot)+1);
+            if(script<0)m_screenVms[slot].setEnabled(false);
+            else{m_screenVms[slot].setEnabled(true);m_screenVms[slot].start(m_texture,script);}
+            break;
+        }
         case 10:m_eyeTween={m_eye,vec(c,5),0,float(c.integer(0)),c.integer(1),vec(c,2),vec(c,8),true};break;
         case 11:m_facingTween={m_facing,vec(c,5),0,float(c.integer(0)),c.integer(1),vec(c,2),vec(c,8),true};break;
         default:break;
@@ -125,6 +143,11 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     D3DMATRIX view{};for(int i=0;i<3;++i){view.m[i][0]=x[i];view.m[i][1]=y[i];view.m[i][2]=z[i];}view._41=-dot(x,eye);view._42=-dot(y,eye);view._43=-dot(z,eye);view._44=1;
     D3DMATRIX projection{};const float sy=1/std::tan(m_fov/2);projection._11=sy/(384.0f/448);projection._22=sy;projection._33=1800.0f/1770;projection._34=1;projection._43=-54000.0f/1770;
     D3DVIEWPORT9 saved{};d->GetViewport(&saved);const D3DVIEWPORT9 viewport{128,16,384,448,0,1};d->SetViewport(&viewport);
+    // Every layer pass begins with the stage's background colour (the STD op8/9
+    // fog colour); anything the backdrop geometry does not cover (world10's sky
+    // above the horizon, for instance) stays that colour instead of black.
+    const D3DRECT fieldClear{128,16,512,464};
+    d->Clear(1,&fieldClear,D3DCLEAR_TARGET,m_fogColor,1,0);
     D3DMATRIX identity{};identity._11=identity._22=identity._33=identity._44=1;
     d->SetTransform(D3DTS_WORLD,&identity);
     d->SetTransform(D3DTS_VIEW,&view);
@@ -153,6 +176,57 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
         out.rhw=1/vz;
         return true;
     };
+    // Retail 0x402750 draws the VM slots directly in screen space, before the
+    // per-layer passes. Modes 0..3 are absolute 640x480 quads anchored at the
+    // ANM position: world07's cloud layers and moon, world08's field glow and
+    // world09's night sky all live here. STD instance offsets and the 0x4031A0
+    // culling only apply to the world-space modes (4 and above).
+    d->SetRenderState(D3DRS_FOGENABLE,FALSE);
+    d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
+    for(const auto&vm:m_screenVms){
+        if(!vm.visible())continue;
+        const unsigned mode=vm.renderMode();
+        if(mode>3){
+            // world09's additive star-field rings (opcode 84) are screen-space
+            // polygon bands; AnmAnimation already builds the retail band.
+            if(mode==9)vm.draw(d,modulation);
+            continue;
+        }
+        const auto*s=m_texture.sprite(vm.spriteId());if(!s)continue;
+        const int pageWidth=m_texture.pageWidth(s->page),pageHeight=m_texture.pageHeight(s->page);
+        if(pageWidth<=0||pageHeight<=0)continue;
+        DWORD tint=0;
+        for(int shift=0;shift<32;shift+=8)tint|=std::min<DWORD>(255,((vm.color()>>shift)&255)*((modulation>>shift)&255)/128)<<shift;
+        const float u=float(s->u)/pageWidth+vm.scrollU(),v=float(s->v)/pageHeight+vm.scrollV();
+        const float du=float(s->w)/pageWidth,dv=float(s->h)/pageHeight;
+        const float w=s->w*vm.scaleX(),h=s->h*vm.scaleY();
+        // 0x43F4A0/0x43F760: anchor 0 centers (mode 0 floors the centre before
+        // expanding), anchor 1 uses the position as the left/top edge and anchor
+        // 2 as the right/bottom edge.
+        float x0,x1,y0,y1;
+        switch(vm.anchorX()){case 1:x0=vm.x();x1=x0+w;break;case 2:x0=vm.x()-w;x1=vm.x();break;default:x0=std::floor(vm.x()-w*.5f);x1=x0+w;break;}
+        switch(vm.anchorY()){case 1:y0=vm.y();y1=y0+h;break;case 2:y0=vm.y()-h;y1=vm.y();break;default:y0=std::floor(vm.y()-h*.5f);y1=y0+h;break;}
+        float cx[4]={x0,x1,x0,x1},cy[4]={y0,y0,y1,y1};
+        if(mode==1||mode==3){
+            // 0x43FA40 rotates the four corner offsets around the position.
+            const float angle=vm.rotation(),c=std::cos(angle),sn=std::sin(angle);
+            for(int k=0;k<4;++k){
+                const float ox=cx[k]-vm.x(),oy=cy[k]-vm.y();
+                cx[k]=vm.x()+ox*c-oy*sn;cy[k]=vm.y()+ox*sn+oy*c;
+            }
+        }else if(mode==0){
+            // 0x43ECD0 snaps pre-transformed quads with rint(v)-0.5. Modes 2/3
+            // keep the exact projected position (0x43F760 calls with a3=0).
+            for(int k=0;k<4;++k){cx[k]=std::nearbyint(cx[k])-.5f;cy[k]=std::nearbyint(cy[k])-.5f;}
+        }
+        const Vertex quad[]={{cx[0],cy[0],vm.z(),1,tint,u,v},{cx[1],cy[1],vm.z(),1,tint,u+du,v},
+                             {cx[2],cy[2],vm.z(),1,tint,u,v+dv},{cx[3],cy[3],vm.z(),1,tint,u+du,v+dv}};
+        d->SetTexture(0,m_texture.pageTexture(s->page));
+        d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
+        d->SetRenderState(D3DRS_DESTBLEND,vm.additive()?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
+        d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex));
+    }
+    d->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
     // The original renders the world in per-layer passes (retail routine(0..3)):
     // every layer-0 ground quad is drawn before any tree quad, so ground
     // slices further ahead never overdraw nearer trees. Keep that order.
@@ -174,27 +248,38 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
         if(dot(offset,offset)>kDrawDistanceSquared)continue;
         const float depth=dot(offset,z);
         if(depth>std::sqrt(dot(extent,extent))/2+1280.0f||depth<80.0f)continue;
-        const int layer=segment.header.size()>2?int(segment.header[2]):0;
+        const int layer=segment.header.size()>=4?int(u16(segment.header,2)):0;
         for(std::size_t r=0;r<segment.records.size();++r)items.push_back({layer,i,r});
     }
     std::stable_sort(items.begin(),items.end(),[](const Item&a,const Item&b){return a.layer<b.layer;});
     for(const auto&item:items) {
         const auto&i=m_instances[item.instance];
         const auto&r=m_model.segments[i.object].records[item.record];
-        const auto &animation=m_animations[i.object][item.record];
+        const auto &animation=m_vms[std::size_t(m_recordSlot[i.object][item.record])];
         if(!animation.visible())continue;
+        const int renderType=int(animation.renderMode());
+        // Modes 0..3 were already emitted by the screen-space pass above.
+        if(renderType<4)continue;
         const auto*s=m_texture.sprite(animation.spriteId());if(!s)continue;
         const Vec center{{i.position[0]+r.x+animation.x(),i.position[1]+r.y+animation.y(),i.position[2]+r.z+animation.z()}};
         DWORD tint=0;
         for(int shift=0;shift<32;shift+=8)tint|=std::min<DWORD>(255,((animation.color()>>shift)&255)*((modulation>>shift)&255)/128)<<shift;
         const float u=s->u/m_texture.pageWidth(s->page)+animation.scrollU(),v=s->v/m_texture.pageHeight(s->page)+animation.scrollV(),du=s->w/m_texture.pageWidth(s->page),dv=s->h/m_texture.pageHeight(s->page);
-        const int renderType=int(animation.renderMode());
         d->SetTexture(0,m_texture.pageTexture(s->page));
         if(renderType==8){
             // 0x402F60 overrides scale from nonzero record dimensions; 0x440C10
             // then applies all three ANM rotation axes before translation.
             const float hw=(r.width!=0?r.width:s->w*animation.scaleX())*.5f;
             const float hh=(r.height!=0?r.height:s->h*animation.scaleY())*.5f;
+            // 0x440C10 shifts the world transform by half the record extent per
+            // anchor; unlike modes 0..3 anchor 1 puts the position on the
+            // far edge and anchor 2 on the near edge (world07's steps rely on
+            // anchor 2 to sit between the two railings).
+            Vec anchored=center;
+            if(animation.anchorX()==1)anchored[0]-=hw;
+            else if(animation.anchorX()==2)anchored[0]+=hw;
+            if(animation.anchorY()==1)anchored[1]-=hh;
+            else if(animation.anchorY()==2)anchored[1]+=hh;
             GroundVertex quad[]={{-hw,-hh,0,tint,u,v},{hw,-hh,0,tint,u+du,v},
                                  {-hw,hh,0,tint,u,v+dv},{hw,hh,0,tint,u+du,v+dv}};
             for(auto &q:quad){
@@ -203,8 +288,8 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
                 const float cz=std::cos(animation.rotation()),sz=std::sin(animation.rotation());
                 const float ry=q.y*cx-q.z*sx,rz=q.y*sx+q.z*cx;
                 const float rx=q.x*cy+rz*sy;
-                q.z=-q.x*sy+rz*cy+center[2];
-                q.x=rx*cz-ry*sz+center[0];q.y=rx*sz+ry*cz+center[1];
+                q.z=-q.x*sy+rz*cy+anchored[2];
+                q.x=rx*cz-ry*sz+anchored[0];q.y=rx*sz+ry*cz+anchored[1];
             }
             d->SetRenderState(D3DRS_FOGENABLE,TRUE);
             d->SetFVF(D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX1);

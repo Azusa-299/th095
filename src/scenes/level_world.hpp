@@ -32,7 +32,11 @@ private:
     format::AnmTexture m_texture;
     format::StdFile m_model;
     std::vector<Instance> m_instances;
-    std::vector<std::vector<format::AnmAnimation>> m_animations;
+    // World-space record VMs and the independently restartable screen slots
+    // use separate animation state after the initial record scripts are copied.
+    std::vector<format::AnmAnimation> m_vms;
+    std::vector<format::AnmAnimation> m_screenVms;
+    std::vector<std::vector<int>> m_recordSlot;
     std::vector<format::EclCommand> m_script;
     std::size_t m_pc=0;
     float m_clock=0,m_fov=.5235988f,m_fogStart=240,m_fogEnd=800;

@@ -33,8 +33,13 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects,const EntranceL
         // insertion order and both texture alpha channels matter: LV4 blends
         // two differently scrolling views of the same patterned page.
         if(layer==0)for(const auto&e:m_entryEffects){
-            if(e.rows[0].alive())e.rows[0].drawLegacyRaster(d);
-            if(e.rows[1].alive())e.rows[1].drawLegacyRaster(d);
+            // The declaration backdrops use the same 0x80808080 unity
+            // modulation as other ANM actors. A full-white context doubles the
+            // stored alpha (255*a/128), so the dim label-2 state (alpha 32)
+            // painted a visible red wash where retail keeps the rows muted.
+            const DWORD emod=aimingEffects?background:0x80808080u;
+            if(e.rows[0].alive())e.rows[0].drawLegacyRaster(d,emod);
+            if(e.rows[1].alive())e.rows[1].drawLegacyRaster(d,emod);
         }
         // Retail's depth mask protects the frame before later world layers
         // are drawn. With scissors, composite the outside filter after the
@@ -65,7 +70,6 @@ void LevelScene::drawWorld(IDirect3DDevice9*d,bool aimingEffects,const EntranceL
             if(m_spellName.alive())m_spellName.draw(d,bannerMod);
         }
         if(layer==6)for(const auto&[id,circle]:m_spawnCircles)circle.draw(d,objects);
-        // TH95_FILTER210 debug filter removed; draw everything on its layer.
         for(const auto&e:m_effects)if(e.animation.layer()==layer){
             if(e.animation.scriptId()==294)e.animation.drawLegacyRaster(d);
             else e.animation.draw(d,objects);
