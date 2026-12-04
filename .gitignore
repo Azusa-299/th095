@@ -3,6 +3,10 @@ temp
 diff
 *.obj
 *.exe
+emsdk
+web/artifacts
+node_modules/
+web/cache
 resources/original.ico
 log.txt
 scripts/dls

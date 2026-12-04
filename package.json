@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "build:web": "bun portable/build.mjs",
+    "serve:web": "bun portable/serve.mjs",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
