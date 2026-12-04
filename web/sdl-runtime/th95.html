@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100d18">
+  <title>TH095 网页移植</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; background: #100d18; color: #f3eef8; }
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 24px; }
+    main { width: min(960px, 100%); }
+    h1 { margin: 0 0 4px; font-size: 1.65rem; }
+    p { color: #c8bfd1; }
+    .panel { margin-top: 20px; padding: 20px; border: 1px solid #493b55; border-radius: 12px; background: #1a1522; }
+    label { display: inline-flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; background: #754c87; cursor: pointer; }
+    input[type=file] { max-width: 100%; }
+    #status { min-height: 1.6em; margin: 14px 0 0; }
+    #entries { max-height: 50vh; overflow: auto; margin-top: 16px; border-top: 1px solid #493b55; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid #352b3e; text-align: left; }
+    th { position: sticky; top: 0; background: #1a1522; }
+    td.number { text-align: right; font-variant-numeric: tabular-nums; }
+    .muted { color: #a99daf; }
+    code { color: #e6c7f2; }
+    button { padding: 5px 9px; border: 1px solid #745b83; border-radius: 6px; background: #33253d; color: inherit; cursor: pointer; }
+    button:disabled { cursor: wait; opacity: .65; }
+    #title-screen[data-display=fit] { width: min(100%, calc(100vh * 4 / 3)); }
+    #title-screen:fullscreen { width: 100%; height: 100%; object-fit: contain; background: black; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>TH095 网页移植</h1>
+    <p>选择本地 TH095 游戏 DAT，从 Game Start 进入任务列表。所有 93 场使用原生解锁条件；也可以导入自己的成绩继续游戏。</p>
+    <section class="panel" aria-labelledby="archive-title">
+      <h2 id="archive-title">资源归档检查</h2>
+      <p class="muted">文件只在本机浏览器中读取，不会上传。原版游戏数据不包含在本项目中。</p>
+      <label for="archive-file">选择 DAT 文件 <input disabled id="archive-file" type="file" accept=".dat,application/octet-stream"></label>
+      <p id="status" role="status" aria-live="polite">正在初始化 WebAssembly…</p>
+      <details><summary>音乐、存档和回放</summary>
+        <p>音乐文件可选；不提供时仍有游戏音效。成绩、最佳照片、设置和 Replay 保存在当前浏览器。</p>
+        <label>背景音乐 <input id="bgm-file" type="file" accept=".dat"></label>
+        <label>导入成绩、配置、最佳照片或回放 <input id="local-data" multiple type="file" accept=".dat,.cfg,.rpy"></label>
+        <p><select id="saved-files" aria-label="本地存档文件"></select> <button id="export-data">导出选中文件</button></p>
+        <p id="service-status" role="status"></p>
+      </details>
+      <figure hidden id="splash"><canvas width="640" height="480" style="width:min(640px,100%);height:auto" aria-label="TH095 启动画面"></canvas><figcaption>原版启动图</figcaption></figure>
+      <button type="button" hidden id="enter-title">进入标题菜单</button>
+      <figure hidden id="title-panel">
+        <canvas id="title-screen" tabindex="0" width="640" height="480" style="max-width:100%;height:auto" aria-label="TH095 游戏画面"></canvas>
+        <figcaption>菜单：方向键选择，Z / Enter 确认，X / Esc 返回。关卡：方向键移动，Shift + Z 快速蓄力；满电时按住 Z 取景，方向键调整，松开 Z 拍摄。Esc 暂停。</figcaption>
+        <p id="title-message" role="status"></p>
+        <button id="fullscreen" type="button">切换全屏</button>
+        <button id="leave-title" type="button">返回资源页</button>
+      </figure>
+      <div id="entries"></div>
+    </section>
+  </main>
+  <script type="module" src="./shell.mjs"></script>
+</body>
+</html>
