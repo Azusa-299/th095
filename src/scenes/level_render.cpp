@@ -108,6 +108,7 @@ void LevelScene::renderGameplay(IDirect3DDevice9*d,const EntranceLayer& entrance
     // plate; they stay outside the field scissor because they live in the
     // 128px side gutters.
     for(const auto&leaf:m_leafMarks)leaf.draw(d);
+    for(const auto&leaf:m_leafFades)leaf.draw(d);
     m_intro.draw(d);for(const auto&a:m_timer)a.draw(d);
     const unsigned alpha=unsigned(std::clamp((m_sim.playerY-64)*191/64+64,64.0f,255.0f));const DWORD white=(alpha<<24)|0xFFFFFF;
     char text[64];

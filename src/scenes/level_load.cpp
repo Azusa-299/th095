@@ -91,6 +91,7 @@ void LevelScene::reset(){
     m_spellName={};m_spellBrush={};m_spellAtlas={};m_spellSeenEvent=0;
     m_sessionHighScore=std::max(m_sessionHighScore,m_sim.highScore);
     m_sim.restart();
+    if(m_replayMode==ReplayMode::Record)m_sim.setSeed(m_liveSeed);
     // The ECL opcode 141 repeats this value during the first VM tick. Seeding
     // it here lets every shared HUD/effect path use the correct contract from
     // frame zero, including future levels with different photo requirements.

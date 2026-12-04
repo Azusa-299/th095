@@ -177,7 +177,7 @@ void TitleScene::queueDemoPlayback()
 
 void TitleScene::renderReplayEntranceLayer(IDirect3DDevice9 *device,int layer) const
 {
-    if(!m_replayEntrance||m_replayRetired)return;
+    if(!m_replayEntrance)return;
     for(const auto &animation:m_background)if(animation.layer()==layer)animation.draw(device);
     for(const auto &animation:m_replayBackground)if(animation.layer()==layer)animation.draw(device);
     for(const auto &animation:m_particles)if(animation.layer()==layer)animation.draw(device);
@@ -435,6 +435,12 @@ void TitleScene::update(double deltaSeconds, const platform::InputState &platfor
         m_particles.erase(std::remove_if(m_particles.begin(),m_particles.end(),[](const auto &a){return !a.alive();}),m_particles.end());
         // Retail spawns one 0x1c sprite every five frames in every front-end state.
         if(m_frames%5==0){format::AnmAnimation a;if(a.start(m_title,28,0,0,uint32_t(m_frames)*2654435761u))m_particles.push_back(std::move(a));}
+    }
+    if(m_replayRetired && m_replayEntrance){
+        for(auto &animation:m_background)animation.update();
+        for(auto &animation:m_replayBackground)animation.update();
+        for(auto &animation:m_particles)animation.update();
+        m_versionAnimation.update();
     }
     if(fadeReplayEntrance){
         for(auto &animation:m_replayBackground)animation.interrupt(1);

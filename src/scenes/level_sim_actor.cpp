@@ -306,14 +306,20 @@ void LevelSimulation::runCallback(Enemy &enemy, Thread &thread, int callback)
         return;
     }
     if (callback == 8) {
-        // 0x413CF0. Spawns one short-lived independent ANM object at the
-        // enemy's world position using the script id in enemy+0x23C. It is a
-        // per-frame callback (op 119 index 8) on LV6 bosses. The retail
-        // routine only copies fields and calls the ANM start helper with a
-        // fixed script index; the trace corpus shows no global RNG draw
-        // attributable to it (LV6-1's seed stream matches retail tick-for-
-        // tick even though the port had no implementation). Presentation
-        // object creation is intentionally omitted.
+        if (!m_enemyEffectAnimations) return;
+        const auto &pose = enemy.visuals[0];
+        const int script = thread.counters[2];
+        auto &marker = m_independentAnimations.emplace_back();
+        marker.id = m_nextId++;
+        if (!marker.animation.start(*m_enemyEffectAnimations, script, 0, 0, 1, true, timeScale)) {
+            m_independentAnimations.pop_back();
+            return;
+        }
+        marker.animation.setOffset(numeric::add(320, enemy.x), numeric::add(16, enemy.y));
+        marker.animation.setSprite(pose.spriteId());
+        marker.animation.setScale(std::copysign(marker.animation.scaleX(), pose.scaleX()),
+                                  std::copysign(marker.animation.scaleY(), pose.scaleY()));
+        marker.animation.setRotation(pose.rotationX(), pose.rotationY(), pose.rotation());
         return;
     }
     if (callback == 12 || callback == 13) {
