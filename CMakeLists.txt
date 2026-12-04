@@ -105,7 +105,9 @@ if(MINGW)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+# The in-tree tests moved out of this repository; only add the targets when the
+# sources are present again so a clean checkout still configures.
+if(BUILD_TESTING AND EXISTS "${CMAKE_SOURCE_DIR}/tests/anm_projection_tests.cpp")
     add_executable(th95-anm-projection-tests tests/anm_projection_tests.cpp)
     target_include_directories(th95-anm-projection-tests PRIVATE src)
     if(MINGW)
