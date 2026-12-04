@@ -37,6 +37,11 @@ public:
     const format::Replay* recording() const {return m_replayMode==ReplayMode::Record?&m_replay:nullptr;}
     std::size_t replayTicksConsumed() const {return m_replayTick;}
     bool showingReplayOutcome() const {return m_menuOpen&&m_playbackOutcome;}
+    bool showingSuccess() const {return m_menuOpen&&m_menuKind==MenuKind::Success;}
+    bool showingFailure() const {return m_menuOpen&&m_menuKind==MenuKind::Failure;}
+    bool showingPause() const {return m_menuOpen&&m_menuKind==MenuKind::Pause;}
+    void setLiveSeed(uint16_t seed){m_liveSeed=seed;}
+    bool photoPixelsReady() const {return m_photoSlot>=0&&m_photoSlot<int(m_photographs.size())&&!m_photographs[m_photoSlot].pixels.empty();}
     LevelSimulation& simulation(){return m_sim;}
     const LevelSimulation& simulation()const{return m_sim;}
     const format::AnmAnimation& hitpoint()const{return m_hitpoint;}
@@ -242,6 +247,7 @@ private:
     int m_menuSound=0;
     unsigned m_seenCollisionEvent=0;
     int m_sessionHighScore=0;
+    uint16_t m_liveSeed=1;
     // retail routine commits the cleared record; retail routine counts every shot.
     format::ScoreProfile *m_profile=nullptr;
     // Mission-owned data is kept in one small value object. The simulation,

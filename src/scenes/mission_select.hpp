@@ -34,6 +34,7 @@ public:
     bool groupUnlocked(int group) const;
     int captionId() const {return groupUnlocked()?definition().caption:-(m_group+1);}
     bool loaded() const {return m_loaded;}
+    bool acceptsInput() const {return m_loaded&&!m_closing&&m_ticks>=30;}
     bool closing() const {return m_closing;}
     // State 5 prepares gameplay while the page waits for its timer-40 handoff.
     bool preparingMission() const {return m_loaded&&m_closing&&m_result==Result::Running;}

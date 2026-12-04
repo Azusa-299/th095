@@ -25,6 +25,7 @@ public:
     void render(IDirect3DDevice9 *device);
     void renderLayer(IDirect3DDevice9 *device,int layer);
     bool quitRequested() const { return m_quit; }
+    int menuSelection() const {return m_active && !m_menuDelay ? m_selected : -1;}
     bool startLevelRequested() const { return m_startLevel; }
     bool consumeStartLevel()
     {

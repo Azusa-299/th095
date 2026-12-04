@@ -162,6 +162,7 @@ public:
     void animateAlpha(float alpha,int ticks) {tween(2,{{alpha,0,0}},ticks,0);}
     void cancelPositionTween() {m_tweens[0]={};}
     void setRotation(float angle) {m_rotation=angle;}
+    void setRotation(float x,float y,float z) {m_rotationX=x;m_rotationY=y;m_rotation=z;}
     void setEnabled(bool enabled) {m_enabled=enabled;}
     void setInteger(int id,int value) {if(auto *v=intVariable(id))*v=value;}
     float scaleX() const {return m_scaleX;}
