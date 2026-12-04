@@ -155,14 +155,16 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
     const auto fogValue=[&](D3DRENDERSTATETYPE state,float value){DWORD bits;std::memcpy(&bits,&value,4);d->SetRenderState(state,bits);};
     fogValue(D3DRS_FOGSTART,m_fogStart);
     fogValue(D3DRS_FOGEND,m_fogEnd);
+    d->SetRenderState(D3DRS_FOGCOLOR,m_fogColor);
+#ifndef __EMSCRIPTEN__
     d->SetRenderState(D3DRS_FOGVERTEXMODE,D3DFOG_LINEAR);
     d->SetRenderState(D3DRS_FOGTABLEMODE,D3DFOG_NONE);
-    d->SetRenderState(D3DRS_FOGCOLOR,m_fogColor);
     d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);d->SetRenderState(D3DRS_ZENABLE,FALSE);d->SetRenderState(D3DRS_LIGHTING,FALSE);d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
     d->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);d->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
     d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);
     d->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_MODULATE);d->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);d->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);
     d->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);d->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);
+#endif
     struct Vertex {float x,y,z,rhw;DWORD color;float u,v;};
     struct GroundVertex {float x,y,z;DWORD color;float u,v;};
     const auto project=[&](const Vec&p,Vertex&out)->bool{
@@ -222,7 +224,9 @@ void LevelWorld::draw(IDirect3DDevice9*d,DWORD modulation) const{
         const Vertex quad[]={{cx[0],cy[0],vm.z(),1,tint,u,v},{cx[1],cy[1],vm.z(),1,tint,u+du,v},
                              {cx[2],cy[2],vm.z(),1,tint,u,v+dv},{cx[3],cy[3],vm.z(),1,tint,u+du,v+dv}};
         d->SetTexture(0,m_texture.pageTexture(s->page));
+#ifndef __EMSCRIPTEN__
         d->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
+#endif
         d->SetRenderState(D3DRS_DESTBLEND,vm.additive()?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
         d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex));
     }

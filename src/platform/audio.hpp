@@ -1,4 +1,27 @@
 #pragma once
+#ifdef __EMSCRIPTEN__
+#include "../archive.hpp"
+#include <filesystem>
+namespace th95::platform {
+class Audio {
+public:
+    bool load(Archive&,const std::filesystem::path&,const char *track=nullptr);
+    bool start();
+    void update() {}
+    bool hasPlaybackProgress() const;
+    void setVolumes(int bgm,int se);
+    void playSelect() {playEffect(12);}
+    void playConfirm() {playEffect(10);}
+    void playCancel() {playEffect(11);}
+    void playShutter() {playEffect(41);}
+    void playEffect(int,float=0);
+    void stopEffect(int);
+private:
+    Archive *archive=nullptr;
+    unsigned offset=0,loop=0,end=0;
+};
+}
+#else
 #include <array>
 #include <filesystem>
 #include <vector>
@@ -67,3 +90,4 @@ private:
     void applyBgmVolume();
 };
 } // namespace th95::platform
+#endif

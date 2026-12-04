@@ -8,7 +8,9 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#ifndef __EMSCRIPTEN__
 #include <windows.h>
+#endif
 
 namespace th95::format {
 namespace {
@@ -254,6 +256,14 @@ std::array<ReplaySlot, kReplaySlots> scanReplays(const std::filesystem::path &ga
     std::vector<std::filesystem::path> userFiles;
     // Preserve the retail wildcard semantics and native enumeration order.
     // Windows also matches fewer than four suffix characters before the dot.
+#ifdef __EMSCRIPTEN__
+    std::error_code error;
+    for (const auto &entry : std::filesystem::directory_iterator(directory,error)) {
+        const auto name=entry.path().filename().string();
+        if(name.size()>=11 && name.size()<=15 && name.compare(0,7,"th95_ud")==0 && entry.path().extension()==".rpy")
+            userFiles.push_back(entry.path());
+    }
+#else
     const auto pattern = directory / L"th95_ud????.rpy";
     WIN32_FIND_DATAW found{};
     const HANDLE handle = FindFirstFileW(pattern.c_str(), &found);
@@ -263,6 +273,7 @@ std::array<ReplaySlot, kReplaySlots> scanReplays(const std::filesystem::path &ga
         } while (FindNextFileW(handle, &found));
         FindClose(handle);
     }
+#endif
     const std::size_t room = std::size_t(kReplaySlots - kReplayNumberedSlots);
     if (userFiles.size() > room) {
         userFiles.resize(room);

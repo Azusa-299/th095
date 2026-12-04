@@ -13,7 +13,9 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#ifndef __EMSCRIPTEN__
 #include <xmmintrin.h>
+#endif
 
 namespace th95::numeric {
 
@@ -64,6 +66,12 @@ inline bool finite(float v) { return std::isfinite(wide(v)); }
 // results, and a one-ulp difference per frame drifts the camera or an enemy by
 // a whole unit over a few thousand ticks. Reproduce the FPU instructions so
 // the port matches retail bit for bit.
+#ifdef __EMSCRIPTEN__
+inline f80 sinExtended(f80 value) { return std::sin(value); }
+inline f80 cosExtended(f80 value) { return std::cos(value); }
+inline f80 atan2Extended(f80 vertical, f80 horizontal) { return std::atan2(vertical, horizontal); }
+inline f80 tanExtended(f80 value) { return std::tan(value); }
+#else
 inline f80 sinExtended(f80 v) {
     f80 result;
     __asm__ __volatile__("fldt %1\n\tfsin\n\tfstpt %0" : "=m"(result) : "m"(v));
@@ -88,6 +96,7 @@ inline f80 tanExtended(f80 v) {
     return result;
 }
 
+#endif
 inline float sin(float v) { return narrow(sinExtended(wide(v))); }
 inline float cos(float v) { return narrow(cosExtended(wide(v))); }
 inline float tan(float v) { return narrow(tanExtended(wide(v))); }
@@ -106,6 +115,10 @@ inline float hypot(float a, float b) {
 // Its rsqrt estimate and Newton step have float32 storage boundaries. Using
 // atan2/cos instead changes the camera's >=56 branch after settling.
 inline void normalize2(float &x, float &y) {
+#ifdef __EMSCRIPTEN__
+    const float length = std::hypot(x, y);
+    if (length > 0) { x /= length; y /= length; }
+#else
     const __m128 vx = _mm_set_ss(x), vy = _mm_set_ss(y);
     const __m128 square = _mm_add_ss(_mm_mul_ss(vx, vx), _mm_mul_ss(vy, vy));
     if (_mm_cvtss_f32(square) <= 0) { x = y = 0; return; }
@@ -115,6 +128,7 @@ inline void normalize2(float &x, float &y) {
                                      _mm_sub_ss(_mm_set_ss(3), product));
     x = _mm_cvtss_f32(_mm_mul_ss(vx, inverse));
     y = _mm_cvtss_f32(_mm_mul_ss(vy, inverse));
+#endif
 }
 inline float remainder(float v, float divisor) {
     return narrow(std::remainder(wide(v), wide(divisor)));

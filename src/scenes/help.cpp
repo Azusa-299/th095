@@ -64,14 +64,22 @@ void HelpScene::beginPageLoad()
     const Entry *entry=archive->find(m_pageName);
     // retail routine reads/decrypts off-thread. State 3 uploads on the main thread.
     // Keep the old slot and fading page alive during the read.
-    m_pageRead=std::async(std::launch::async,[archive,entry] {
+    auto readPage=[archive,entry] {
         if(!entry)return std::vector<uint8_t>{};
         auto data=archive->extract(*entry);
         return data.size()==entry->size?data:std::vector<uint8_t>{};
-    });
+    };
+#ifdef __EMSCRIPTEN__
+    m_pageData=readPage();
+#else
+    m_pageRead=std::async(std::launch::async,readPage);
+#endif
     for(auto &row:m_rows)row.interrupt(1);
     m_audio->playConfirm(); // se id 10, after id 41 on a page turn.
     m_stage=Stage::Loading;m_stateTicks=0;
+#ifdef __EMSCRIPTEN__
+    m_stage=Stage::Upload;
+#endif
 }
 
 bool HelpScene::uploadPage()

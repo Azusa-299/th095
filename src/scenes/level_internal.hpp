@@ -27,6 +27,17 @@ namespace {
 
 // Render-to-texture copies stay on the GPU and are legal inside BeginScene.
 struct Target {
+#ifdef __EMSCRIPTEN__
+    IDirect3DDevice9 *device;
+    IDirect3DTexture9 *previous;
+    D3DVIEWPORT9 viewport;
+    bool active;
+    Target(IDirect3DDevice9 *graphics,platform::Texture &texture):device(graphics),previous(graphics->target),
+        viewport(graphics->viewport),active(texture.get()&&texture.get()->framebuffer) {
+        if(active){device->bindTarget(texture.get());device->Clear(0,nullptr,D3DCLEAR_TARGET,0,1,0);}
+    }
+    ~Target(){if(active){device->bindTarget(previous);device->SetViewport(&viewport);}}
+#else
     IDirect3DDevice9 *d;
     IDirect3DSurface9 *previous = nullptr;
     D3DVIEWPORT9 viewport{};
@@ -57,6 +68,7 @@ struct Target {
             previous->Release();
         }
     }
+#endif
 };
 
 } // namespace

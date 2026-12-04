@@ -6,8 +6,12 @@
 #include <array>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include "web_gfx_types.hpp"
+#else
 #include <windows.h>
 #include <d3d9.h>
+#endif
 
 namespace th95::platform {
 
